@@ -33,15 +33,17 @@ function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, 3500);
 }
+function prodImages(p){ const arr=Array.isArray(p.images)?p.images.filter(Boolean):[]; return arr.length?arr:(p.image_url?[p.image_url]:[]); }
 function thumb(p, cls) {
-  return p.image_url
-    ? `<div class="${cls || 'thumb'}"><img src="${esc(p.image_url)}" alt="${esc(p.name)}" loading="lazy"></div>`
+  const img=prodImages(p)[0];
+  return img
+    ? `<div class="${cls || 'thumb'}"><img src="${esc(img)}" alt="${esc(p.name)}" loading="lazy"></div>`
     : `<div class="${cls || 'thumb'}">${esc((p.name || '؟').trim().charAt(0))}</div>`;
 }
-/* زخرفة 2M1V الخاصة: لمعة/نجمة وردية صغيرة */
+/* زخرفة 2M1V الخاصة: لمعة/نجمة ذهبية صغيرة */
 const spark = (cls) => `<svg class="spark ${cls}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0c.9 6.8 5.2 11.1 12 12-6.8.9-11.1 5.2-12 12-.9-6.8-5.2-11.1-12-12C6.8 11.1 11.1 6.8 12 0z"/></svg>`;
 function marquee() {
-  const items = ['الدفع عند الاستلام', 'توصيل لكل المحافظات', 'منتجات مختارة بعناية',
+  const items = ['جودة مضمونة', 'توصيل لكل المحافظات', 'منتجات مختارة بعناية',
     'ملابس وجزم وشنط', 'تأكيد الأوردر قبل الشحن'];
   const group = `<div class="marquee-group">${items.map((t) =>
     `<span>${t}</span><span class="star">✦</span>`).join('')}</div>`;
@@ -395,42 +397,18 @@ function productCard(p) {
 
 async function viewHome() {
   const products = await dbPublicProducts();
-  const withImg = products.filter((p) => p.image_url);
-  const heroMain = withImg[0], heroSmall = withImg[1];
   const catCircle = (k, c) => {
-    const img = products.find((p) => p.category === k && p.image_url);
+    const imgP = products.find((p) => p.category === k && prodImages(p).length); const img = imgP ? prodImages(imgP)[0] : '';
     const count = products.filter((p) => p.category === k).length;
     return `<a class="cat-card" href="#/category/${k}">
       <span class="cat-circle">${img
-        ? `<img src="${esc(img.image_url)}" alt="${esc(c.label)}" loading="lazy">`
+        ? `<img src="${esc(img)}" alt="${esc(c.label)}" loading="lazy">`
         : esc(c.label.charAt(0))}</span>
       ${c.label}
       <small>${count ? `${count} منتج` : (Object.values(c.subs).join(' • ') || 'تشكيلة متنوعة')}</small></a>`;
   };
   app().innerHTML = `
-    <section class="hero">
-      ${spark('s1')}${spark('s2')}${spark('s3')}${spark('s4')}
-      <div class="hero-inner">
-        <div class="hero-copy">
-          <span class="hero-eyebrow">✦ أهلًا بيك في 2M1V</span>
-          <h1>اختاري اللي يليق بيكي…<br><span class="hl">وادفعي عند الاستلام</span></h1>
-          <p>ملابس وجزم وشنط مختارة بعناية من محلات موثوقة، توصيل لكل المحافظات،
-             وتأكيد للأوردر قبل الشحن.</p>
-          <div class="hero-btns">
-            <a class="btn" href="#/category/clothes">تسوقي دلوقتي</a>
-            <a class="btn ghost" href="#/" onclick="document.getElementById('cats').scrollIntoView({behavior:'smooth'});return false">شوفي الأقسام</a>
-          </div>
-        </div>
-        <div class="hero-visual">
-          <div class="arch">${heroMain
-            ? `<img src="${esc(heroMain.image_url)}" alt="${esc(heroMain.name)}">`
-            : '<span class="arch-ph">2M1V</span>'}</div>
-          <div class="arch-small">${heroSmall
-            ? `<img src="${esc(heroSmall.image_url)}" alt="${esc(heroSmall.name)}" loading="lazy">`
-            : 'الدفع<br>عند الاستلام'}</div>
-        </div>
-      </div>
-    </section>
+    <div class="brand-strip">✦ <span>2M1V</span> — ملابس • جزم • شنط ✦</div>
     ${marquee()}
     <div class="section-head" id="cats">
       <h2>تسوقي حسب القسم</h2>
@@ -469,7 +447,7 @@ async function viewProduct(id) {
   if (!p) { app().innerHTML = '<div class="empty">المنتج ده مش موجود أو اتوقف</div>'; return; }
   app().innerHTML = `
     <div class="product-hero">
-      ${thumb(p)}
+      <div>${thumb(p)}${prodImages(p).length>1?`<div style="display:flex;gap:.5rem;margin-top:.5rem;flex-wrap:wrap">${prodImages(p).map(u=>`<img src="${esc(u)}" style="width:72px;height:72px;object-fit:cover;border-radius:10px;cursor:pointer" onclick="this.closest('.product-hero').querySelector('.thumb img').src=this.src">`).join('')}</div>`:''}</div>
       <div class="product-info">
         <span class="small muted">${esc(catLabel(p.category, p.subcategory))}</span>
         <h2>${esc(p.name)}</h2>
@@ -477,7 +455,7 @@ async function viewProduct(id) {
         <p>${esc(p.description || '')}</p>
         <span class="badge ${p.available ? 'ok' : 'bad'}">${p.available ? 'متاح للطلب' : 'نفد من المخزون'}</span>
         <div class="trust-card">
-          <b>الدفع عند الاستلام</b> — هنكلم العميل للتأكيد قبل الشحن،
+          <b>تأكيد قبل الشحن</b> — هنكلم العميل للتأكيد قبل الشحن،
           ومصاريف الشحن حسب المحافظة وبتتضاف على الإجمالي.
         </div>
         ${p.available ? `<a class="btn" href="#/order/${p.id}">اطلب دلوقتي</a>`
@@ -494,7 +472,7 @@ async function viewOrder(id) {
     <div class="panel" style="max-width:640px;margin:auto">
       <h2 style="margin-top:0">تسجيل أوردر</h2>
       <p><b>${esc(p.name)}</b> — <span class="price">${money(p.sale_price)}</span>
-         <span class="muted small">(الدفع عند الاستلام)</span></p>
+        </p>
       <form id="orderForm">
         <label>اسم العميل *</label><input name="customer_name" required minlength="2">
         <label>رقم الموبايل *</label><input name="customer_phone" required inputmode="tel" minlength="8" placeholder="01xxxxxxxxx">
@@ -504,7 +482,7 @@ async function viewOrder(id) {
         <label>العنوان بالتفصيل *</label><textarea name="address" required minlength="5" rows="2"></textarea>
         <label>ملاحظات (اختياري)</label><input name="notes">
         <div class="form-grid">
-          <div><label>الكمية *</label><input name="quantity" type="number" value="1" min="1" max="${p.stock}" required></div>
+          <div><label>الكمية *</label><input name="quantity" type="number" value="1" min="1" max="${Math.min(p.stock, 20)}" required></div>
           <div><label>كود أو اسم المسوقة *</label><input name="marketer" required placeholder="مثال: M001"></div>
         </div>
         <div id="orderMsg"></div>
@@ -526,7 +504,7 @@ async function viewOrder(id) {
       app().innerHTML = `<div class="panel" style="max-width:560px;margin:auto;text-align:center">
         <h2>تم تسجيل الأوردر بنجاح ✅</h2>
         <p>رقم الأوردر: <b style="font-size:1.3rem">${esc(num)}</b></p>
-        <p class="muted">هنكلم العميل للتأكيد قبل الشحن، والدفع عند الاستلام.</p>
+        <p class="muted">هنكلم العميل للتأكيد قبل الشحن.</p>
         <a class="btn" href="#/">رجوع للرئيسية</a></div>`;
     } catch (err) {
       $('#orderMsg').innerHTML = `<div class="error">${esc(err.message)}</div>`;
@@ -853,7 +831,7 @@ function accountModal(kind, row) {
       'required pattern="[A-Za-z0-9_-]{1,30}" placeholder="MM"')}
     ${isShop ? field('موبايل المحل', 'phone', row?.phone) : ''}
     ${row ? checkField('الحالة', 'active', row.active)
-          : field('كلمة سر الدخول (10+ حروف وأرقام) *', 'password', '', 'required minlength="10"')}
+          : field('كلمة سر الدخول (10+ حروف وأرقام) *', 'password', '', 'type="password" required minlength="10" autocomplete="new-password"')}
     </div><div id="accMsg"></div>
     <div class="row-actions" style="margin-top:1rem">
       <button class="btn" type="submit">حفظ</button>
@@ -922,6 +900,7 @@ function marketerModal(row) {
 
 function productModal(row) {
   const d = adminData;
+  if (!d.shops.length) { toast('ضيف محل الأول من تبويب المحلات، وبعدين ضيف المنتج'); return; }
   const bg = modal(`<h3>${row ? 'تعديل منتج' : 'منتج جديد'}</h3>
     <form id="prForm"><div class="form-grid">
     ${field('اسم المنتج *', 'name', row?.name, 'required')}
@@ -929,10 +908,14 @@ function productModal(row) {
       ${d.shops.map((s) => `<option value="${s.id}" ${row?.shop_id === s.id ? 'selected' : ''}>${esc(s.name)} (${esc(s.code)})</option>`).join('')}
     </select></div>
     <div><label>القسم *</label><select name="category" id="prCat">
-      ${Object.entries(CATS).map(([k, c]) => `<option value="${k}" ${row?.category === k ? 'selected' : ''}>${c.label}</option>`).join('')}
+      ${Object.entries(CATS).map(([k, c]) => `<option value="${k}" ${(row?.category||'clothes') === k ? 'selected' : ''}>${c.label}</option>`).join('')}
     </select></div>
     <div><label>القسم الفرعي</label><select name="subcategory" id="prSub"></select></div>
-    ${field('رابط صورة المنتج', 'image_url', row?.image_url, 'placeholder="https://…" dir="ltr"')}
+    <div><label>صورة المنتج 📷</label>
+      <input type="file" id="prImgFile" accept="image/*" multiple>
+      <div id="prImgPrev">${(Array.isArray(row?.images)&&row.images.length?row.images:(row?.image_url?[row.image_url]:[])).map(u=>`<img src="${esc(u)}" style="width:80px;height:80px;object-fit:cover;border-radius:10px;margin:.5rem .25rem 0">`).join('')}</div>
+      <small class="muted">اختار صورة أو أكتر من موبايلك، هيترفعوا ويظهروا في الموقع على طول</small></div>
+    ${field('أو رابط صورة جاهز', 'image_url', row?.image_url, 'placeholder="https://…" dir="ltr"')}
     ${field('السعر الأصلي / الجملة (جنيه) *', 'wholesale_price', row?.wholesale_price ?? 200, 'type="number" min="0" step="0.01" required')}
     ${field('سعر البيع (جنيه) *', 'sale_price', row?.sale_price ?? 300, 'type="number" min="0" step="0.01" required')}
     ${field('خانة الربح (جنيه) — قابلة للتعديل', 'profit', row?.profit ?? 100, 'type="number" step="0.01"')}
@@ -961,13 +944,34 @@ function productModal(row) {
   form.sale_price.oninput = autoProfit; form.wholesale_price.oninput = autoProfit;
   form.profit.oninput = () => { form.profit.dataset.touched = '1'; };
   bg.querySelector('[data-close]').onclick = () => bg.remove();
+  const imgFile = bg.querySelector('#prImgFile');
+  imgFile.onchange = () => {
+    bg.querySelector('#prImgPrev').innerHTML = [...imgFile.files].map((file) =>
+      `<img src="${URL.createObjectURL(file)}" style="width:80px;height:80px;object-fit:cover;border-radius:10px;margin:.5rem .25rem 0">`).join('');
+  };
   form.onsubmit = async (e) => {
     e.preventDefault();
     const f = formObj(form);
     try {
+      let images = Array.isArray(row?.images) ? row.images : (row?.image_url ? [row.image_url] : []);
+      const files = [...imgFile.files];
+      if (files.length && !DEMO) {
+        images = [];
+        for (let i = 0; i < files.length; i++) {
+          bg.querySelector('#prMsg').innerHTML = `<div class="muted">جاري رفع الصور… ${i + 1} من ${files.length}</div>`;
+          const file = files[i];
+          const ext = (file.name.split('.').pop() || 'jpg').toLowerCase();
+          const path = `products/${Date.now()}-${i}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+          const up = await sb.storage.from('product-images').upload(path, file, { contentType: file.type });
+          if (up.error) throw new Error('فشل رفع الصورة: ' + up.error.message);
+          images.push(sb.storage.from('product-images').getPublicUrl(path).data.publicUrl);
+        }
+        f.image_url = images[0] || f.image_url;
+      } else if (!images.length && f.image_url) images = [f.image_url];
+      f.images = images;
       await dbSave('product', { ...(row ? { id: row.id } : {}),
         name: f.name, shop_id: f.shop_id, category: f.category, subcategory: f.subcategory,
-        image_url: f.image_url, description: f.description,
+        image_url: f.image_url, images: f.images, description: f.description,
         wholesale_price: Number(f.wholesale_price), sale_price: Number(f.sale_price),
         profit: Number(f.profit), stock: Number(f.stock),
         active: row ? f.active === 'true' : true });
@@ -1039,11 +1043,10 @@ async function viewShop() {
           <td>${o.quantity} × ${money(o.unit_sale_price)}<br><b>${money(o.total)}</b></td>
           <td>${money(o.unit_wholesale_price)}<br><span class="muted small">ربح: ${money(o.unit_profit * o.quantity)}</span></td>
           <td class="small">${fmtDate(o.created_at)}</td>
-          <td>${['confirmed', 'shipped'].includes(o.status)
+          <td>${({new:['confirmed','rejected'],confirmed:['shipped','rejected'],shipped:['delivered','returned']}[o.status])
             ? `<select data-shop-status="${o.id}" style="min-width:120px">
                 <option value="${o.status}" selected>${STATUS[o.status][0]}</option>
-                ${['shipped', 'delivered', 'rejected', 'returned']
-                  .filter((s) => s !== o.status)
+                ${({new:['confirmed','rejected'],confirmed:['shipped','rejected'],shipped:['delivered','returned']}[o.status])
                   .map((s) => `<option value="${s}">${STATUS[s][0]}</option>`).join('')}
               </select>`
             : statusBadge(o.status)}</td></tr>`).join('')}
