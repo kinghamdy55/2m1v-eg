@@ -482,7 +482,7 @@ async function viewOrder(id) {
         <label>العنوان بالتفصيل *</label><textarea name="address" required minlength="5" rows="2"></textarea>
         <label>ملاحظات (اختياري)</label><input name="notes">
         <div class="form-grid">
-          <div><label>الكمية *</label><input name="quantity" type="number" value="1" min="1" max="${Math.min(p.stock, 20)}" required></div>
+          <div><label>الكمية *</label><input name="quantity" type="number" value="1" min="1" max="${p.stock}" required></div>
           <div><label>كود أو اسم المسوقة *</label><input name="marketer" required placeholder="مثال: M001"></div>
         </div>
         <div id="orderMsg"></div>
