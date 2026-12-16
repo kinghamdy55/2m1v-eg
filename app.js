@@ -1198,10 +1198,10 @@ async function viewTeam() {
               <span class="muted small">${esc(o.governorate || '')} — ${esc(o.address || '')}${o.notes ? ' — ' + esc(o.notes) : ''}</span></td>
           <td>${o.quantity} × ${money(o.unit_sale_price)}<br><b>${money(o.total)}</b></td>
           <td class="small">${fmtDate(o.created_at)}</td>
-          <td>${({new:['shipped','rejected'],confirmed:['shipped','rejected'],shipped:['delivered','rejected']}[o.status])
+          <td>${({new:['shipped','delivered','rejected'],confirmed:['shipped','delivered','rejected'],shipped:['new','delivered','rejected'],delivered:['new','shipped','rejected'],rejected:['new','shipped','delivered'],returned:['new','shipped','delivered']}[o.status])
             ? `<select data-team-status="${o.id}" style="min-width:120px">
                 <option value="${o.status}" selected>${STATUS[o.status][0]}</option>
-                ${({new:['shipped','rejected'],confirmed:['shipped','rejected'],shipped:['delivered','rejected']}[o.status])
+                ${({new:['shipped','delivered','rejected'],confirmed:['shipped','delivered','rejected'],shipped:['new','delivered','rejected'],delivered:['new','shipped','rejected'],rejected:['new','shipped','delivered'],returned:['new','shipped','delivered']}[o.status])
                   .map((st) => `<option value="${st}">${STATUS[st][0]}</option>`).join('')}
               </select>`
             : statusBadge(o.status)}</td></tr>`).join('')}
