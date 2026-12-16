@@ -28,6 +28,20 @@ const fmtDate = (v) => new Date(v).toLocaleString('ar-EG',
 const isToday = (v) => new Date(v).toDateString() === new Date().toDateString();
 const statusBadge = (s) => `<span class="badge ${(STATUS[s] || [])[1] || 'muted'}">${(STATUS[s] || [s])[0]}</span>`;
 const catLabel = (c, s) => CATS[c] ? CATS[c].label + (s && CATS[c].subs[s] ? ' — ' + CATS[c].subs[s] : '') : c;
+const lowStockThreshold = () => Math.max(0, Number(localStorage.getItem('2m1v-low-stock') ?? 5) || 0);
+const isLowStock = (p) => p.active !== false && Number(p.stock) > 0 && Number(p.stock) <= lowStockThreshold();
+const lowBadge = (p) => isLowStock(p) ? `<span class="badge warn">⚠️ قرب يخلص — باقي ${p.stock}</span>` : '';
+const localDateKey = (v) => { const d = new Date(v); return d.getFullYear() + '-' +
+  String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+/* سلة الشراء */
+const getCart = () => { try { return JSON.parse(localStorage.getItem('2m1v-cart') || '[]'); } catch (e) { return []; } };
+const setCart = (c) => { localStorage.setItem('2m1v-cart', JSON.stringify(c)); renderTopActions(); };
+const cartCount = () => getCart().reduce((n, i) => n + Number(i.qty || 0), 0);
+function addToCart(id, qty) {
+  const c = getCart(); const it = c.find((i) => String(i.id) === String(id));
+  if (it) it.qty += qty || 1; else c.push({ id, qty: qty || 1 });
+  setCart(c); toast('اتضاف للسلة 🛒');
+}
 
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
@@ -94,9 +108,11 @@ const demo = {
     { id: 'p1', shop_id: 's2', name: 'فستان صيفي تجريبي', description: 'منتج تجريبي للمعاينة — خامة خفيفة ومريحة.', category: 'clothes', subcategory: 'women', image_url: '', wholesale_price: 200, sale_price: 300, profit: 100, stock: 50, active: true },
     { id: 'p2', shop_id: 's1', name: 'تيشيرت رجالي تجريبي', description: 'منتج تجريبي للمعاينة.', category: 'clothes', subcategory: 'men', image_url: '', wholesale_price: 120, sale_price: 190, profit: 70, stock: 30, active: true },
     { id: 'p3', shop_id: 's1', name: 'كوتشي أطفالي تجريبي', description: 'منتج تجريبي للمعاينة.', category: 'shoes', subcategory: 'kids', image_url: '', wholesale_price: 180, sale_price: 260, profit: 80, stock: 0, active: true },
-    { id: 'p4', shop_id: 's2', name: 'شنطة يد تجريبية', description: 'منتج تجريبي للمعاينة.', category: 'bags', subcategory: '', image_url: '', wholesale_price: 250, sale_price: 380, profit: 130, stock: 15, active: true },
+    { id: 'p4', shop_id: 's2', name: 'شنطة يد تجريبية', description: 'منتج تجريبي للمعاينة.', category: 'bags', subcategory: '', image_url: '', wholesale_price: 250, sale_price: 380, profit: 130, stock: 3, active: true },
+    { id: 'p5', shop_id: 's1', name: 'حذاء رياضي تجريبي', description: 'منتج تجريبي للمعاينة.', category: 'shoes', subcategory: 'men', image_url: '', wholesale_price: 300, sale_price: 450, profit: 150, stock: 20, active: true },
   ],
   orders: [],
+  audit: [],
   users: [
     { code: 'ADMIN', password: 'admin12345', role: 'admin', display_name: 'حمودي (تجريبي)' },
     { code: 'TL01', password: 'tl12345678', role: 'team_leader', display_name: 'سارة أحمد', team_leader_id: 't1' },
@@ -175,6 +191,7 @@ async function dbPlaceOrder(o) {
       customer_name: o.customer_name, customer_phone: o.customer_phone,
       governorate: o.governorate, address: o.address, notes: o.notes,
       deposit_image: o.deposit_file ? URL.createObjectURL(o.deposit_file) : null,
+      order_group: o.order_group || null,
       created_at: new Date().toISOString() };
     demo.orders.unshift(order);
     return order.order_number;
@@ -193,6 +210,55 @@ async function dbPlaceOrder(o) {
     p_governorate: o.governorate, p_address: o.address, p_notes: o.notes,
     p_marketer_code_or_name: o.marketer, p_deposit_image: depositPath,
   });
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+async function dbPlaceCartOrder(items, o) {
+  /* items: [{product_id, quantity}] — أوردر واحد لكل منتج مربوطين برقم مجموعة */
+  if (DEMO) {
+    const group = 'grp-' + Date.now();
+    const nums = [];
+    for (const it of items) nums.push(await dbPlaceOrder({ ...o, product_id: it.product_id,
+      quantity: it.quantity, order_group: group }));
+    return nums.join(' + ');
+  }
+  let depositPath = null;
+  if (o.deposit_file) {
+    const ext = (o.deposit_file.name.split('.').pop() || 'jpg').toLowerCase();
+    depositPath = `deposits/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`;
+    const up = await sb.storage.from('deposit-screenshots')
+      .upload(depositPath, o.deposit_file, { contentType: o.deposit_file.type });
+    if (up.error) throw new Error('فشل رفع صورة الديبوزت: ' + up.error.message);
+  }
+  const { data, error } = await sb.rpc('place_cart_order', {
+    p_items: items, p_customer_name: o.customer_name, p_customer_phone: o.customer_phone,
+    p_governorate: o.governorate, p_address: o.address, p_notes: o.notes,
+    p_marketer_code_or_name: o.marketer, p_deposit_image: depositPath,
+  });
+  if (!error) return data;
+  /* لو SQL السلة لسه ما اتشغلش: نسجل كل منتج بأوردر منفصل بنفس البيانات */
+  if (!/place_cart_order|order_group|schema cache|Could not find/i.test(error.message))
+    throw new Error(error.message);
+  const nums = [];
+  for (const it of items) {
+    const { data: n, error: e2 } = await sb.rpc('place_order', {
+      p_product_id: it.product_id, p_quantity: it.quantity,
+      p_customer_name: o.customer_name, p_customer_phone: o.customer_phone,
+      p_governorate: o.governorate, p_address: o.address, p_notes: o.notes,
+      p_marketer_code_or_name: o.marketer, p_deposit_image: depositPath,
+    });
+    if (e2) throw new Error(e2.message + (nums.length ? ` (اتسجل قبلها: ${nums.join(' + ')})` : ''));
+    nums.push(n);
+  }
+  return nums.join(' + ');
+}
+
+async function dbAuditLog(orderId) {
+  if (DEMO) return demo.audit.filter((a) => !orderId || a.order_id === orderId);
+  let q = sb.from('order_audit_log').select('*').order('created_at', { ascending: false }).limit(300);
+  if (orderId) q = q.eq('order_id', orderId);
+  const { data, error } = await q;
   if (error) throw new Error(error.message);
   return data;
 }
@@ -369,6 +435,10 @@ async function dbSetOrderStatus(orderId, status) {
     const p = demo.products.find((x) => x.id === o.product_id);
     if (!was && nowBad) p.stock += o.quantity;
     if (was && !nowBad) p.stock = Math.max(p.stock - o.quantity, 0);
+    demo.audit.unshift({ id: demoId('a'), order_id: o.id, order_number: o.order_number,
+      actor_role: DB.profile?.role || 'demo', actor_code: DB.profile?.code || '',
+      actor_name: DB.profile?.display_name || '', action: 'status',
+      old_status: o.status, new_status: status, created_at: new Date().toISOString() });
     o.status = status;
     return;
   }
@@ -482,8 +552,57 @@ function productCard(p) {
     <h3>${esc(p.name)}</h3>
     <div class="price">${money(p.sale_price)}</div>
     <span class="badge ${p.available ? 'ok' : 'bad'}">${p.available ? 'متاح' : 'نفد من المخزون'}</span>
-    <a class="btn quick" href="#/product/${p.id}">اطلب بسرعة</a>
+    ${lowBadge(p)}
+    <div class="row-actions" style="width:100%;margin-top:auto">
+      <a class="btn quick" style="flex:1" href="#/product/${p.id}">اطلب بسرعة</a>
+      ${p.available ? `<button class="btn ghost" data-add-cart="${p.id}" type="button">🛒 للسلة</button>` : ''}
+    </div>
   </div></div>`;
+}
+
+let shopFilter = { q: '', cat: '', sub: '', sort: 'new' };
+function filterToolbar(showCat) {
+  return `<div class="panel toolbar">
+    <input id="fQ" type="search" placeholder="🔍 ابحثي باسم المنتج…" value="${esc(shopFilter.q)}">
+    ${showCat ? `<select id="fCat"><option value="">كل الأقسام</option>
+      ${Object.entries(CATS).map(([k, c]) => `<option value="${k}" ${shopFilter.cat === k ? 'selected' : ''}>${c.label}</option>`).join('')}</select>` : ''}
+    <select id="fSub"><option value="">الكل</option>
+      <option value="women" ${shopFilter.sub === 'women' ? 'selected' : ''}>حريمي</option>
+      <option value="kids" ${shopFilter.sub === 'kids' ? 'selected' : ''}>أطفالي</option>
+      <option value="men" ${shopFilter.sub === 'men' ? 'selected' : ''}>رجالي</option></select>
+    <select id="fSort">
+      <option value="new" ${shopFilter.sort === 'new' ? 'selected' : ''}>الأحدث</option>
+      <option value="priceAsc" ${shopFilter.sort === 'priceAsc' ? 'selected' : ''}>السعر: من الأقل</option>
+      <option value="priceDesc" ${shopFilter.sort === 'priceDesc' ? 'selected' : ''}>السعر: من الأعلى</option>
+    </select></div>`;
+}
+function applyFilter(products) {
+  let list = products.filter((p) =>
+    (!shopFilter.q || p.name.includes(shopFilter.q.trim())) &&
+    (!shopFilter.cat || p.category === shopFilter.cat) &&
+    (!shopFilter.sub || p.subcategory === shopFilter.sub));
+  if (shopFilter.sort === 'priceAsc') list = [...list].sort((a, b) => a.sale_price - b.sale_price);
+  else if (shopFilter.sort === 'priceDesc') list = [...list].sort((a, b) => b.sale_price - a.sale_price);
+  else list = [...list].sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+  return list;
+}
+function bindFilter(products, gridId) {
+  const render = () => {
+    const list = applyFilter(products);
+    document.getElementById(gridId).innerHTML = list.length
+      ? `<div class="grid">${list.map(productCard).join('')}</div>`
+      : '<div class="empty">مفيش منتجات مطابقة للبحث/الفلترة دي</div>';
+    bindCartButtons();
+  };
+  const q = $('#fQ'); if (q) q.oninput = () => { shopFilter.q = q.value; render(); };
+  const c = $('#fCat'); if (c) c.onchange = () => { shopFilter.cat = c.value; render(); };
+  const sb2 = $('#fSub'); if (sb2) sb2.onchange = () => { shopFilter.sub = sb2.value; render(); };
+  const so = $('#fSort'); if (so) so.onchange = () => { shopFilter.sort = so.value; render(); };
+  render();
+}
+function bindCartButtons() {
+  app().querySelectorAll('[data-add-cart]').forEach((b) =>
+    b.onclick = () => addToCart(b.dataset.addCart, 1));
 }
 
 async function viewHome() {
@@ -512,8 +631,9 @@ async function viewHome() {
       <h2>وصل حديثًا</h2>
       <p>أحدث القطع المضافة للمتجر</p>
     </div>
-    ${products.length ? `<div class="grid">${products.slice(0, 12).map(productCard).join('')}</div>`
-      : '<div class="empty">لسه مفيش منتجات معروضة — قريب جدًا إن شاء الله</div>'}`;
+    ${filterToolbar(true)}
+    <div id="homeGrid"></div>`;
+  bindFilter(products, 'homeGrid');
 }
 
 async function viewCategory(cat, sub) {
@@ -528,8 +648,10 @@ async function viewCategory(cat, sub) {
       ${Object.entries(subs).map(([k, v]) =>
         `<a class="chip ${sub === k ? 'on' : ''}" href="#/category/${cat}/${k}">${v}</a>`).join('')}
     </div>` : ''}
-    ${list.length ? `<div class="grid">${list.map(productCard).join('')}</div>`
-      : '<div class="empty">مفيش منتجات في القسم ده حاليًا</div>'}`;
+    ${filterToolbar(false)}
+    <div id="catGrid"></div>`;
+  shopFilter.cat = '';
+  bindFilter(list, 'catGrid');
 }
 
 async function viewProduct(id) {
@@ -549,10 +671,13 @@ async function viewProduct(id) {
           <b>تأكيد قبل الشحن</b> — هنكلم العميل للتأكيد قبل الشحن،
           ومصاريف الشحن حسب المحافظة وبتتضاف على الإجمالي.
         </div>
-        ${p.available ? `<a class="btn" href="#/order/${p.id}">اطلب دلوقتي</a>`
+        ${lowBadge(p)}
+        ${p.available ? `<a class="btn" href="#/order/${p.id}">اطلب دلوقتي</a>
+          <button class="btn ghost" data-add-cart="${p.id}" type="button" style="margin-top:.6rem">🛒 ضيفي للسلة وكملّي تسوق</button>`
           : '<button class="btn" disabled>نفد من المخزون</button>'}
       </div>
     </div>`;
+  bindCartButtons();
 }
 
 async function viewOrder(id) {
@@ -611,6 +736,87 @@ async function viewOrder(id) {
     } catch (err) {
       $('#orderMsg').innerHTML = `<div class="error">${esc(err.message)}</div>`;
       btn.disabled = false; btn.textContent = 'تأكيد الأوردر';
+    }
+  };
+}
+
+async function viewCart() {
+  const all = await dbPublicProducts();
+  let cart = getCart().filter((i) => all.some((p) => String(p.id) === String(i.id)));
+  setCart(cart);
+  const rows = cart.map((i) => ({ ...i, p: all.find((p) => String(p.id) === String(i.id)) }));
+  const total = rows.reduce((sum, r) => sum + r.p.sale_price * Math.min(r.qty, r.p.stock), 0);
+  app().innerHTML = `
+    <h2 class="section">🛒 سلة الشراء</h2>
+    ${rows.length ? `<div class="panel">
+      ${rows.map((r) => `<div class="cart-row">
+        ${thumb(r.p, 'cart-thumb')}
+        <div style="flex:1"><b>${esc(r.p.name)}</b><br>
+          <span class="price">${money(r.p.sale_price)}</span> ${lowBadge(r.p)}
+          ${r.p.stock <= 0 ? '<span class="badge bad">نفد من المخزون</span>' : ''}</div>
+        <label>الكمية <input type="number" min="1" max="${r.p.stock}" value="${Math.min(r.qty, Math.max(r.p.stock, 1))}"
+          data-cart-qty="${r.p.id}" style="max-width:80px"></label>
+        <b>${money(r.p.sale_price * Math.min(r.qty, r.p.stock))}</b>
+        <button class="btn small danger" data-cart-del="${r.p.id}" type="button">حذف</button>
+      </div>`).join('')}
+      <p style="font-size:1.15rem">الإجمالي: <b class="price">${money(total)}</b>
+        <span class="muted small">(مصاريف الشحن حسب المحافظة وبتتضاف على الإجمالي)</span></p>
+      <form id="cartForm">
+        <label>اسم العميل *</label><input name="customer_name" required minlength="2">
+        <label>رقم الموبايل *</label><input name="customer_phone" required inputmode="tel" minlength="8" placeholder="01xxxxxxxxx">
+        <label>المحافظة *</label>
+        <select name="governorate" required><option value="">اختار المحافظة</option>
+          ${GOVS.map((g) => `<option>${g}</option>`).join('')}</select>
+        <label>العنوان بالتفصيل *</label><textarea name="address" required minlength="5" rows="2"></textarea>
+        <label>ملاحظات (اختياري)</label><input name="notes">
+        <label>كود أو اسم المسوقة أو التيم ليدر *</label>
+        <input name="marketer" required placeholder="مثال: M001 أو كود التيم ليدر">
+        <label>صورة الديبوزت — اسكرين شوت التحويل 📷 *</label>
+        <input name="deposit" type="file" accept="image/*" required>
+        <div id="depPrev"></div>
+        <small class="muted">ارفعي اسكرين شوت تحويل الديبوزت، الأوردر مش هيتسجل من غيرها.</small>
+        <div id="cartMsg"></div>
+        <button class="btn" style="width:100%;margin-top:1rem" type="submit">تأكيد أوردر السلة</button>
+      </form></div>`
+    : '<div class="empty">السلة فاضية — <a href="#/">تصفحي المنتجات</a> وضيفي اللي يعجبك 🛒</div>'}`;
+  app().querySelectorAll('[data-cart-qty]').forEach((inp) => inp.onchange = () => {
+    const c = getCart(); const it = c.find((i) => String(i.id) === inp.dataset.cartQty);
+    if (it) it.qty = Math.max(1, Number(inp.value) || 1);
+    setCart(c); viewCart();
+  });
+  app().querySelectorAll('[data-cart-del]').forEach((b) => b.onclick = () => {
+    setCart(getCart().filter((i) => String(i.id) !== b.dataset.cartDel)); viewCart();
+  });
+  const form = $('#cartForm'); if (!form) return;
+  form.deposit.onchange = () => {
+    const file = form.deposit.files[0];
+    $('#depPrev').innerHTML = file
+      ? `<img src="${URL.createObjectURL(file)}" style="width:120px;height:120px;object-fit:cover;border-radius:10px;margin:.5rem 0">` : '';
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const btn = e.target.querySelector('button[type=submit]');
+    btn.disabled = true; btn.textContent = 'جاري التسجيل…';
+    try {
+      const items = rows.filter((r) => r.p.stock > 0).map((r) => ({
+        product_id: r.p.id, quantity: Math.min(r.qty, r.p.stock) }));
+      if (!items.length) throw new Error('كل منتجات السلة نفدت من المخزون');
+      const num = await dbPlaceCartOrder(items, {
+        customer_name: f.get('customer_name'), customer_phone: f.get('customer_phone'),
+        governorate: f.get('governorate'), address: f.get('address'),
+        notes: f.get('notes'), marketer: f.get('marketer'),
+        deposit_file: f.get('deposit') && f.get('deposit').size ? f.get('deposit') : null,
+      });
+      setCart([]);
+      app().innerHTML = `<div class="panel" style="max-width:560px;margin:auto;text-align:center">
+        <h2>تم تسجيل أوردر السلة بنجاح ✅</h2>
+        <p>أرقام الأوردرات: <b style="font-size:1.2rem">${esc(num)}</b></p>
+        <p class="muted">هنكلم العميل للتأكيد قبل الشحن.</p>
+        <a class="btn" href="#/">رجوع للرئيسية</a></div>`;
+    } catch (err) {
+      $('#cartMsg').innerHTML = `<div class="error">${esc(err.message)}</div>`;
+      btn.disabled = false; btn.textContent = 'تأكيد أوردر السلة';
     }
   };
 }
@@ -690,14 +896,15 @@ async function viewSetup() {
 
 function renderTopActions() {
   const el = $('#topActions');
+  const cartLink = `<a class="btn small ghost" href="#/cart">🛒 السلة${cartCount() ? ` (${cartCount()})` : ''}</a>`;
   if (DB.profile) {
-    el.innerHTML = `<a class="btn small ghost" href="${dashHash(DB.profile.role)}">داشبوردي</a>
+    el.innerHTML = cartLink + `<a class="btn small ghost" href="${dashHash(DB.profile.role)}">داشبوردي</a>
       <button class="btn small" id="logoutBtn">خروج (${esc(DB.profile.code)})</button>`;
     $('#logoutBtn').onclick = async () => {
       await dbLogout(); renderTopActions(); location.hash = '#/'; toast('تم تسجيل الخروج');
     };
   } else {
-    el.innerHTML = '<a class="btn small" href="#/login">دخول</a>';
+    el.innerHTML = cartLink + '<a class="btn small" href="#/login">دخول</a>';
   }
 }
 
@@ -735,8 +942,10 @@ async function viewAdmin() {
   const profitExpected = d.orders.filter((o) => !['rejected', 'returned'].includes(o.status))
     .reduce((s, o) => s + o.unit_profit * o.quantity, 0);
 
-  const tabs = [['overview', 'نظرة عامة'], ['orders', 'الأوردرات'], ['products', 'المنتجات'],
+  const tabs = [['overview', 'نظرة عامة'], ['orders', 'الأوردرات'], ['report', 'تقرير يومي'],
+    ['audit', 'سجل التغييرات'], ['products', 'المنتجات'],
     ['shops', 'المحلات'], ['teamLeaders', 'التيم ليدرز'], ['marketers', 'البنات المسوقات']];
+  const low = d.products.filter(isLowStock);
 
   let body = '';
   if (adminTab === 'overview') {
@@ -748,6 +957,10 @@ async function viewAdmin() {
       <div class="stat"><b>${money(profitExpected)}</b><span>ربح متوقع (غير المرفوض/المرتجع)</span></div>
       <div class="stat"><b>${d.products.filter((p) => p.active && p.stock > 0).length}</b><span>منتج متاح</span></div>
     </div>
+    ${low.length ? `<div class="panel"><h3>⚠️ تنبيه مخزون — منتجات قربت تخلص (${low.length})</h3>
+      ${low.map((p) => `<p><b>${esc(p.name)}</b> — ${esc(p.shop_name || '')} — باقي <b>${p.stock}</b> بس</p>`).join('')}
+      <label>حد التنبيه (أقل من أو يساوي) <input id="lowThr" type="number" min="0" value="${lowStockThreshold()}" style="max-width:90px"></label>
+      <button class="btn small ghost" id="lowThrSave" type="button">حفظ الحد</button></div>` : ''}
     <div class="panel"><h3>أحدث الأوردرات</h3>${ordersTable(d.orders.slice(0, 8), true)}</div>`;
   } else if (adminTab === 'orders') {
     body = `<div class="panel">
@@ -763,6 +976,11 @@ async function viewAdmin() {
         <button class="btn small ghost" id="exportCsv">تصدير كشف CSV للمحل المختار</button>
       </div>
       <div id="ordersWrap">${ordersTable(d.orders, true)}</div></div>`;
+  } else if (adminTab === 'report') {
+    body = dailyReportHtml(d);
+  } else if (adminTab === 'audit') {
+    body = `<div class="panel"><h3>سجل التغييرات — مين غيّر حالة أوردر وامتى</h3>
+      <div id="auditWrap"><div class="loading">جاري التحميل…</div></div></div>`;
   } else if (adminTab === 'products') {
     body = `<div class="panel"><button class="btn small" id="addProduct">+ منتج جديد</button>
       <div class="table-wrap"><table><thead><tr><th>المنتج</th><th>المحل</th><th>القسم</th>
@@ -771,7 +989,7 @@ async function viewAdmin() {
         <td><b>${esc(p.name)}</b></td><td>${esc(p.shop_name || '')}</td>
         <td>${esc(catLabel(p.category, p.subcategory))}</td>
         <td>${money(p.wholesale_price)}</td><td>${money(p.sale_price)}</td><td>${money(p.profit)}</td>
-        <td>${p.stock}</td><td>${p.active ? '<span class="badge ok">مفعّل</span>' : '<span class="badge bad">موقوف</span>'}</td>
+        <td>${p.stock} ${lowBadge(p)}</td><td>${p.active ? '<span class="badge ok">مفعّل</span>' : '<span class="badge bad">موقوف</span>'}</td>
         <td><div class="row-actions"><button class="btn small ghost" data-edit-product="${p.id}">تعديل</button>
           <button class="btn small danger" data-delete="product:${p.id}">حذف</button></div></td></tr>`).join('')
         || '<tr><td colspan="9" class="empty">مفيش منتجات لسه</td></tr>'}</tbody></table></div></div>`;
@@ -836,7 +1054,7 @@ function ordersTable(orders, withStatusSelect) {
     <th>رقم الأوردر</th><th>المنتج / المحل</th><th>المسوقة / التيم ليدر</th>
     <th>العميل والشحن</th><th>كمية / إجمالي / ربح</th><th>التاريخ</th><th>الحالة</th>${withStatusSelect ? '<th></th>' : ''}</tr></thead>
     <tbody>${orders.map((o) => `<tr>
-      <td><b>${esc(o.order_number)}</b><br>${o.deposit_image
+      <td><b>${esc(o.order_number)}</b>${o.order_group ? '<br><span class="badge info">🛒 سلة</span>' : ''}<br>${o.deposit_image
         ? `<button class="btn small ghost" data-deposit="${esc(o.deposit_image)}">صورة الديبوزت 📷</button>`
         : '<span class="muted small">من غير ديبوزت</span>'}</td>
       <td>${esc(o.product_name || '')}<br><span class="muted small">${esc(o.shop_name || '')} (${esc(o.shop_code || '')})</span></td>
@@ -852,7 +1070,8 @@ function ordersTable(orders, withStatusSelect) {
             ${Object.entries(STATUS).map(([k, v]) =>
               `<option value="${k}" ${o.status === k ? 'selected' : ''}>${v[0]}</option>`).join('')}
           </select>` : statusBadge(o.status)}</td>
-      ${withStatusSelect ? `<td><button class="btn small danger" data-delete="order:${o.id}">حذف</button></td>` : ''}
+      ${withStatusSelect ? `<td><button class="btn small ghost" data-audit="${o.id}">السجل</button>
+        <button class="btn small danger" data-delete="order:${o.id}">حذف</button></td>` : ''}
     </tr>`).join('')}</tbody></table></div>`;
 }
 
@@ -873,8 +1092,82 @@ function exportShopCsv(shopId) {
   toast('تم تصدير الكشف ✅');
 }
 
+let reportDate = localDateKey(new Date());
+function dailyReportHtml(d) {
+  const rows = d.orders.filter((o) => localDateKey(o.created_at) === reportDate);
+  const by = (key, label) => {
+    const m = {};
+    rows.forEach((o) => { const k = o[key] || '—'; m[k] = m[k] || { n: 0, sales: 0, profit: 0, delivered: 0 };
+      m[k].n++; m[k].sales += Number(o.total); m[k].profit += o.unit_profit * o.quantity;
+      if (o.status === 'delivered') m[k].delivered++; });
+    return `<div class="panel"><h3>${label}</h3>${Object.keys(m).length
+      ? `<div class="table-wrap"><table><thead><tr><th>${label}</th><th>أوردرات</th><th>اتسلم</th><th>مبيعات</th><th>ربح</th></tr></thead>
+        <tbody>${Object.entries(m).map(([k, v]) => `<tr><td><b>${esc(k)}</b></td><td>${v.n}</td>
+          <td>${v.delivered}</td><td>${money(v.sales)}</td><td>${money(v.profit)}</td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="empty">مفيش أوردرات في اليوم ده</div>'}</div>`;
+  };
+  const cnt = (st) => rows.filter((o) => o.status === st).length;
+  const dayName = new Date(reportDate + 'T12:00:00').toLocaleDateString('ar-EG', { weekday: 'long' });
+  return `<div class="panel"><h3>تقرير يومي — ${dayName} ${reportDate}</h3>
+    <div class="row-actions"><input type="date" id="repDate" value="${reportDate}" style="max-width:200px">
+    <button class="btn small ghost" id="repCsv" type="button">تصدير CSV / Excel</button></div></div>
+    <div class="stats">
+      <div class="stat"><b>${rows.length}</b><span>أوردرات اليوم</span></div>
+      <div class="stat"><b>${cnt('delivered')}</b><span>اتسلم</span></div>
+      <div class="stat"><b>${cnt('shipped')}</b><span>اتشحن</span></div>
+      <div class="stat"><b>${cnt('rejected')}</b><span>مرفوض</span></div>
+      <div class="stat"><b>${money(rows.reduce((s, o) => s + Number(o.total), 0))}</b><span>إجمالي المبيعات</span></div>
+      <div class="stat"><b>${money(rows.reduce((s, o) => s + o.unit_profit * o.quantity, 0))}</b><span>إجمالي الربح</span></div>
+    </div>
+    ${by('shop_name', 'حسب المحل')}${by('team_leader_name', 'حسب التيم ليدر')}${by('marketer_name', 'حسب المسوقة')}
+    <div class="panel"><h3>أوردرات اليوم</h3>${ordersTable(rows, true)}</div>`;
+}
+function exportDailyCsv(d) {
+  const rows = d.orders.filter((o) => localDateKey(o.created_at) === reportDate);
+  const head = ['رقم الأوردر','التاريخ','المنتج','المحل','المسوقة','التيم ليدر','الكمية','الإجمالي','الربح','العميل','الموبايل','المحافظة','الحالة'];
+  const csv = '\ufeff' + [head, ...rows.map((o) => [o.order_number, o.created_at, o.product_name, o.shop_name,
+    o.marketer_name, o.team_leader_name, o.quantity, o.total, o.unit_profit * o.quantity,
+    o.customer_name, o.customer_phone, o.governorate, (STATUS[o.status] || [o.status])[0]])]
+    .map((r) => r.map((c) => '"' + String(c ?? '').replace(/"/g, '""') + '"').join(',')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `2m1v-report-${reportDate}.csv`; a.click(); URL.revokeObjectURL(a.href);
+  toast('تم تصدير التقرير ✅');
+}
+function auditRowsHtml(rows) {
+  if (!rows.length) return '<div class="empty">لسه مفيش تغييرات مسجلة</div>';
+  return `<div class="table-wrap"><table><thead><tr><th>الوقت</th><th>الأوردر</th>
+    <th>مين غيّر</th><th>الدور</th><th>التغيير</th></tr></thead><tbody>
+    ${rows.map((a) => `<tr><td class="small">${fmtDate(a.created_at)}</td>
+      <td><b>${esc(a.order_number || a.entity_id || '')}</b></td>
+      <td>${esc(a.actor_name || '')} <span class="muted small">(${esc(a.actor_code || '')})</span></td>
+      <td>${esc({ admin: 'أدمن', team_leader: 'تيم ليدر', shop: 'محل' }[a.actor_role] || a.actor_role || 'النظام')}</td>
+      <td>${a.old_status || a.new_status
+        ? `${esc((STATUS[a.old_status] || [a.old_status || '—'])[0])} ← <b>${esc((STATUS[a.new_status] || [a.new_status || '—'])[0])}</b>`
+        : esc(a.action || '')}</td></tr>`).join('')}</tbody></table></div>`;
+}
+async function loadAudit(orderId, el) {
+  try { el.innerHTML = auditRowsHtml(await dbAuditLog(orderId)); }
+  catch (e) { el.innerHTML = `<div class="error">سجل التغييرات لسه مش مفعّل في قاعدة البيانات — شغّل ملف SQL بتاع السلة والسجل الأول. (${esc(e.message)})</div>`; }
+}
+
 function bindAdminActions() {
   const d = adminData;
+  const repDate = $('#repDate');
+  if (repDate) repDate.onchange = () => { reportDate = repDate.value; viewAdmin(); };
+  const repCsv = $('#repCsv'); if (repCsv) repCsv.onclick = () => exportDailyCsv(d);
+  const lowSave = $('#lowThrSave');
+  if (lowSave) lowSave.onclick = () => {
+    localStorage.setItem('2m1v-low-stock', String(Math.max(0, Number($('#lowThr').value) || 0)));
+    toast('اتحفظ حد تنبيه المخزون ✅'); viewAdmin();
+  };
+  const auditWrap = $('#auditWrap'); if (auditWrap) loadAudit(null, auditWrap);
+  app().querySelectorAll('[data-audit]').forEach((b) => b.onclick = () => {
+    const bg = modal('<h3>سجل تغييرات الأوردر</h3><div id="auditOne"><div class="loading">جاري التحميل…</div></div>' +
+      '<div class="row-actions" style="margin-top:1rem"><button class="btn ghost" data-close type="button">إغلاق</button></div>');
+    bg.querySelector('[data-close]').onclick = () => bg.remove();
+    loadAudit(b.dataset.audit, bg.querySelector('#auditOne'));
+  });
   app().querySelectorAll('[data-order-status]').forEach((sel) => sel.onchange = async () => {
     try { await dbSetOrderStatus(sel.dataset.orderStatus, sel.value); toast('اتحدثت حالة الأوردر ✅'); viewAdmin(); }
     catch (e) { toast(e.message); viewAdmin(); }
@@ -1227,6 +1520,8 @@ async function viewShop() {
       <div class="stat"><b>${money(d.orders.filter((o) => o.status === 'delivered')
         .reduce((s, o) => s + o.unit_profit * o.quantity, 0))}</b><span>ربح محقق (اتسلم)</span></div>
     </div>
+    ${d.products.filter(isLowStock).length ? `<div class="panel"><h3>⚠️ تنبيه مخزون — منتجات قربت تخلص</h3>
+      ${d.products.filter(isLowStock).map((p) => `<p><b>${esc(p.name)}</b> — باقي <b>${p.stock}</b> بس</p>`).join('')}</div>` : ''}
     <div class="panel"><h3>أوردراتك — بيانات العميل والشحن</h3>
       ${d.orders.length ? `<div class="table-wrap"><table><thead><tr>
         <th>رقم الأوردر</th><th>الصنف</th><th>العميل والشحن</th>
@@ -1289,6 +1584,7 @@ async function route() {
     else if (parts[0] === 'category') await viewCategory(parts[1], parts[2]);
     else if (parts[0] === 'product') await viewProduct(parts[1]);
     else if (parts[0] === 'order') await viewOrder(parts[1]);
+    else if (parts[0] === 'cart') await viewCart();
     else if (parts[0] === 'login') await viewLogin();
     else if (parts[0] === 'setup') await viewSetup();
     else if (parts[0] === 'admin') await viewAdmin();
