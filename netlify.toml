@@ -1,0 +1,9 @@
+# 2M1V على Netlify — ملفات ثابتة من غير build
+[build]
+  publish = "."
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"

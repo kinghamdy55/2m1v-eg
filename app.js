@@ -131,8 +131,9 @@ function demoOrderView(o) {
   const t = demo.teamLeaders.find((x) => x.id === o.team_leader_id) || {};
   const s = demo.shops.find((x) => x.id === o.shop_id) || {};
   return { ...o, product_name: p.name, product_image: p.image_url,
-    marketer_name: m.name, marketer_code: m.code,
-    team_leader_name: t.name, shop_name: s.name, shop_code: s.code };
+    marketer_name: m.name || (o.marketer_is_team_leader ? t.name : undefined),
+    marketer_code: m.code || (o.marketer_is_team_leader ? t.code : undefined),
+    team_leader_name: t.name, team_leader_code: t.code, shop_name: s.name, shop_code: s.code };
 }
 let demoUid = 100;
 const demoId = (p) => p + (++demoUid);
@@ -152,13 +153,23 @@ async function dbPlaceOrder(o) {
     const p = demo.products.find((x) => x.id === o.product_id && x.active);
     const matches = demo.marketers.filter((m) => m.active &&
       (m.code.toUpperCase() === o.marketer.trim().toUpperCase() || m.name === o.marketer.trim()));
-    if (!matches.length) throw new Error('كود أو اسم المسوقة مش موجود — اتأكد منه وحاول تاني');
-    if (matches.length > 1) throw new Error('الاسم ده متكرر — استخدم الكود بتاعك بدل الاسم');
+    const tlMatches = demo.teamLeaders.filter((t) => t.active &&
+      (t.code.toUpperCase() === o.marketer.trim().toUpperCase() || t.name === o.marketer.trim()));
+    if (!matches.length && !tlMatches.length)
+      throw new Error('كود أو اسم المسوقة/التيم ليدر مش موجود — اتأكد منه وحاول تاني');
+    if (matches.length > 1 || tlMatches.length > 1)
+      throw new Error('الاسم ده متكرر — استخدم الكود بتاعك بدل الاسم');
+    if (matches.length === 1 && tlMatches.length === 1)
+      throw new Error('الكود ده مستخدم لمسوقة وتيم ليدر في نفس الوقت — كلم الأدمن يغير واحد منهم');
     if (!p || p.stock < o.quantity) throw new Error('المنتج مش متاح أو الكمية أكبر من المخزون');
     p.stock -= o.quantity;
     const m = matches[0];
+    const tl = tlMatches[0];
     const order = { id: demoId('o'), order_number: '2M-' + (demo.seq++),
-      product_id: p.id, shop_id: p.shop_id, marketer_id: m.id, team_leader_id: m.team_leader_id,
+      product_id: p.id, shop_id: p.shop_id,
+      marketer_id: m ? m.id : null,
+      team_leader_id: m ? m.team_leader_id : tl.id,
+      marketer_is_team_leader: !m,
       quantity: o.quantity, unit_sale_price: p.sale_price, unit_wholesale_price: p.wholesale_price,
       unit_profit: p.profit, total: p.sale_price * o.quantity, status: 'new',
       customer_name: o.customer_name, customer_phone: o.customer_phone,
@@ -264,8 +275,9 @@ async function dbAdminData() {
     products: prods.data.map((p) => ({ ...p, shop_name: p.shops?.name })),
     orders: ords.data.map((o) => ({ ...o, product_name: o.products?.name,
       shop_name: o.shops?.name, shop_code: o.shops?.code,
-      marketer_name: o.marketers?.name, marketer_code: o.marketers?.code,
-      team_leader_name: o.team_leaders?.name })),
+      marketer_name: o.marketers?.name || (o.marketer_is_team_leader ? o.team_leaders?.name : undefined),
+      marketer_code: o.marketers?.code || (o.marketer_is_team_leader ? o.team_leaders?.code : undefined),
+      team_leader_name: o.team_leaders?.name, team_leader_code: o.team_leaders?.code })),
   };
 }
 
@@ -394,7 +406,7 @@ async function dbUpdateLoginCode(oldCode, newCode) {
   return callEdge({ action: 'update_code', old_code: oldCode, new_code: newCode });
 }
 
-/* ---------- بيانات التيم ليدر (من غير بيانات عملاء) ---------- */
+/* ---------- بيانات التيم ليدر (بيانات العميل كاملة لأوردرات فريقها) ---------- */
 async function dbTeamData() {
   if (DEMO) {
     const tlId = DB.profile.team_leader_id;
@@ -406,7 +418,10 @@ async function dbTeamData() {
         return { id: v.id, order_number: v.order_number, quantity: v.quantity, total: v.total,
           status: v.status, created_at: v.created_at, marketer_name: v.marketer_name,
           marketer_code: v.marketer_code, shop_name: v.shop_name, shop_code: v.shop_code,
-          product_name: v.product_name };
+          product_name: v.product_name, customer_name: v.customer_name,
+          customer_phone: v.customer_phone, governorate: v.governorate, address: v.address,
+          notes: v.notes, unit_sale_price: v.unit_sale_price,
+          marketer_is_team_leader: !!v.marketer_is_team_leader };
       }),
     };
   }
@@ -444,6 +459,12 @@ async function dbShopData() {
 async function dbShopSetStatus(orderId, status) {
   if (DEMO) return dbSetOrderStatus(orderId, status);
   const { error } = await sb.rpc('shop_update_order_status',
+    { p_order_id: orderId, p_status: status });
+  if (error) throw new Error(error.message);
+}
+async function dbTeamSetStatus(orderId, status) {
+  if (DEMO) return dbSetOrderStatus(orderId, status);
+  const { error } = await sb.rpc('team_leader_update_order_status',
     { p_order_id: orderId, p_status: status });
   if (error) throw new Error(error.message);
 }
@@ -553,7 +574,7 @@ async function viewOrder(id) {
         <label>ملاحظات (اختياري)</label><input name="notes">
         <div class="form-grid">
           <div><label>الكمية *</label><input name="quantity" type="number" value="1" min="1" max="${p.stock}" required></div>
-          <div><label>كود أو اسم المسوقة *</label><input name="marketer" required placeholder="مثال: M001"></div>
+          <div><label>كود أو اسم المسوقة أو التيم ليدر *</label><input name="marketer" required placeholder="مثال: M001 أو كود التيم ليدر"></div>
         </div>
         <label>صورة الديبوزت — اسكرين شوت التحويل 📷 *</label>
         <input name="deposit" type="file" accept="image/*" required>
@@ -819,7 +840,8 @@ function ordersTable(orders, withStatusSelect) {
         ? `<button class="btn small ghost" data-deposit="${esc(o.deposit_image)}">صورة الديبوزت 📷</button>`
         : '<span class="muted small">من غير ديبوزت</span>'}</td>
       <td>${esc(o.product_name || '')}<br><span class="muted small">${esc(o.shop_name || '')} (${esc(o.shop_code || '')})</span></td>
-      <td>${esc(o.marketer_name || '—')} <span class="muted small">(${esc(o.marketer_code || '')})</span><br>
+      <td>${esc(o.marketer_name || '—')} <span class="muted small">(${esc(o.marketer_code || '')})</span>
+          ${o.marketer_is_team_leader ? '<br><span class="badge warn">تيم ليدر مسوقة</span>' : ''}<br>
           <span class="muted small">${esc(o.team_leader_name || '')}</span></td>
       <td>${esc(o.customer_name)}<br><span dir="ltr">${esc(o.customer_phone)}</span><br>
           <span class="muted small">${esc(o.governorate)} — ${esc(o.address)}${o.notes ? ' — ' + esc(o.notes) : ''}</span></td>
@@ -971,8 +993,9 @@ function accountModal(kind, row) {
   const title = row ? `تعديل ${isShop ? 'المحل' : 'التيم ليدر'}` : `إضافة ${isShop ? 'محل جديد' : 'تيم ليدر جديدة'}`;
   const bg = modal(`<h3>${title}</h3><form id="accForm"><div class="form-grid">
     ${field('الاسم *', 'name', row?.name, 'required')}
-    ${field(isShop ? 'الكود (من حروف الاسم، قابل للتعديل) *' : 'ID / الكود *', 'code', row?.code,
-      'required pattern="[A-Za-z0-9_-]{1,30}" placeholder="MM"')}
+    ${field(isShop ? 'كود المحل (اكتبه براحتك) *' : 'ID / الكود *', 'code', row?.code,
+      'required pattern="[A-Za-z0-9_-]{1,30}" title="حروف إنجليزي وأرقام و - و _ بس، لحد 30 حرف" placeholder="اكتب أي كود يعجبك"')}
+    ${isShop ? '<small class="muted">الكود ده هو كود دخول المحل — اكتبه زي ما تحب (حروف إنجليزي وأرقام و - و _ لحد 30 حرف)، ولو سبته فاضي هنقترح عليك كود من حروف الاسم.</small>' : ''}
     ${isShop ? field('موبايل المحل', 'phone', row?.phone) : ''}
     ${row ? checkField('الحالة', 'active', row.active)
           : field('كلمة سر الدخول (10+ حروف وأرقام) *', 'password', '', 'type="password" required minlength="10" autocomplete="new-password"')}
@@ -982,14 +1005,21 @@ function accountModal(kind, row) {
       <button class="btn ghost" type="button" data-close>إلغاء</button></div></form>`);
   const form = bg.querySelector('#accForm');
   if (!row && isShop) {
-    form.name.oninput = () => { if (!form.code.dataset.touched) form.code.value = suggestShopCode(form.name.value); };
     form.code.oninput = () => { form.code.dataset.touched = '1'; };
+    form.name.onblur = () => {
+      if (!form.code.dataset.touched && !form.code.value.trim() && form.name.value.trim())
+        form.code.value = suggestShopCode(form.name.value);
+    };
   }
   bg.querySelector('[data-close]').onclick = () => bg.remove();
   form.onsubmit = async (e) => {
     e.preventDefault();
     const f = formObj(form);
+    f.code = (f.code || '').trim();
     try {
+      const taken = [...adminData.shops, ...adminData.teamLeaders]
+        .some((x) => x.id !== row?.id && x.code.toUpperCase() === f.code.toUpperCase());
+      if (taken) throw new Error('الكود ده مستخدم قبل كده لمحل أو تيم ليدر — اختار كود تاني');
       if (row) {
         if (f.code !== row.code) await dbUpdateLoginCode(row.code, f.code);
         await dbSave(kind, { id: row.id, name: f.name, code: f.code,
@@ -1137,29 +1167,50 @@ async function viewTeam() {
       <div class="stat"><b>${today.length}</b><span>أوردرات فريقك النهاردة</span></div>
       <div class="stat"><b>${d.orders.length}</b><span>إجمالي أوردرات فريقك</span></div>
       <div class="stat"><b>${d.orders.filter((o) => o.status === 'delivered').length}</b><span>اتسلم منها</span></div>
+      <div class="stat"><b>${d.orders.filter((o) => o.marketer_is_team_leader).length}</b><span>أوردراتك انتي (بكودك)</span></div>
     </div>
     <div class="panel"><h3>فريقك — مين عملت كام أوردر</h3>
       <div class="table-wrap"><table><thead><tr><th>البنت</th><th>الكود</th>
       <th>أوردرات النهاردة</th><th>إجمالي أوردراتها</th><th>اتسلم</th></tr></thead><tbody>
+      ${(() => { const own = d.orders.filter((o) => o.marketer_is_team_leader);
+        return `<tr><td><b>انتي (تيم ليدر مسوقة)</b></td><td>${esc(d.me?.code || DB.profile.code)}</td>
+          <td>${own.filter((o) => isToday(o.created_at)).length}</td>
+          <td>${own.length}</td>
+          <td>${own.filter((o) => o.status === 'delivered').length}</td></tr>`; })()}
       ${d.marketers.map((m) => {
-        const mine = d.orders.filter((o) => o.marketer_code === m.code);
+        const mine = d.orders.filter((o) => o.marketer_code === m.code && !o.marketer_is_team_leader);
         return `<tr><td><b>${esc(m.name)}</b></td><td>${esc(m.code)}</td>
           <td>${mine.filter((o) => isToday(o.created_at)).length}</td>
           <td>${mine.length}</td>
           <td>${mine.filter((o) => o.status === 'delivered').length}</td></tr>`;
       }).join('') || '<tr><td colspan="5" class="empty">لسه مفيش بنات في فريقك — الأدمن بيضيفهم</td></tr>'}
       </tbody></table></div></div>
-    <div class="panel"><h3>أوردرات فريقك</h3>
+    <div class="panel"><h3>أوردرات فريقك — بيانات العميل والشحن كاملة</h3>
       ${d.orders.length ? `<div class="table-wrap"><table><thead><tr>
-        <th>رقم الأوردر</th><th>البنت</th><th>المحل</th><th>الصنف</th>
+        <th>رقم الأوردر</th><th>المسوقة</th><th>المحل / الصنف</th><th>العميل والشحن</th>
         <th>كمية / إجمالي</th><th>التاريخ</th><th>الحالة</th></tr></thead><tbody>
         ${d.orders.map((o) => `<tr><td><b>${esc(o.order_number)}</b></td>
-          <td>${esc(o.marketer_name || '')} <span class="muted small">(${esc(o.marketer_code || '')})</span></td>
-          <td>${esc(o.shop_name)} <span class="muted small">(${esc(o.shop_code)})</span></td>
-          <td>${esc(o.product_name)}</td><td>${o.quantity} — ${money(o.total)}</td>
-          <td class="small">${fmtDate(o.created_at)}</td><td>${statusBadge(o.status)}</td></tr>`).join('')}
+          <td>${o.marketer_is_team_leader ? '<b>انتي</b>' : esc(o.marketer_name || '')}
+            <span class="muted small">(${esc(o.marketer_code || '')})</span>
+            ${o.marketer_is_team_leader ? '<br><span class="badge warn">تيم ليدر مسوقة</span>' : ''}</td>
+          <td>${esc(o.product_name)}<br><span class="muted small">${esc(o.shop_name)} (${esc(o.shop_code)})</span></td>
+          <td>${esc(o.customer_name || '')}<br><span dir="ltr">${esc(o.customer_phone || '')}</span><br>
+              <span class="muted small">${esc(o.governorate || '')} — ${esc(o.address || '')}${o.notes ? ' — ' + esc(o.notes) : ''}</span></td>
+          <td>${o.quantity} × ${money(o.unit_sale_price)}<br><b>${money(o.total)}</b></td>
+          <td class="small">${fmtDate(o.created_at)}</td>
+          <td>${({new:['shipped','rejected'],confirmed:['shipped','rejected'],shipped:['delivered','rejected']}[o.status])
+            ? `<select data-team-status="${o.id}" style="min-width:120px">
+                <option value="${o.status}" selected>${STATUS[o.status][0]}</option>
+                ${({new:['shipped','rejected'],confirmed:['shipped','rejected'],shipped:['delivered','rejected']}[o.status])
+                  .map((st) => `<option value="${st}">${STATUS[st][0]}</option>`).join('')}
+              </select>`
+            : statusBadge(o.status)}</td></tr>`).join('')}
         </tbody></table></div>` : '<div class="empty">لسه مفيش أوردرات من فريقك</div>'}
     </div>`;
+  app().querySelectorAll('[data-team-status]').forEach((sel) => sel.onchange = async () => {
+    try { await dbTeamSetStatus(sel.dataset.teamStatus, sel.value); toast('اتحدثت حالة الأوردر ✅'); viewTeam(); }
+    catch (e) { toast(e.message); viewTeam(); }
+  });
 }
 
 /* ================= داشبورد المحل ================= */
