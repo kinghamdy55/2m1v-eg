@@ -75,6 +75,38 @@ function addToCart(id, qty) {
   setCart(c); toast('اتضاف للسلة 🛒');
 }
 
+/* منتجات مرافقة (طقم): نفس كود المنتج في آخر الاسم (— Et005) ونفس المحل */
+const productCode = (p) => { const m = String(p?.name || '').match(/—\s*([A-Za-z]+\d+)\s*$/); return m ? m[1].toUpperCase() : ''; };
+function companionsOf(all, p) {
+  const code = productCode(p); if (!code) return [];
+  return all.filter((x) => String(x.id) !== String(p.id) && productCode(x) === code &&
+    ((p.shop_id && x.shop_id === p.shop_id) || (!p.shop_id && x.shop_name === p.shop_name)) && x.available);
+}
+function addBundleToCart(ids, goCart) {
+  const c = getCart();
+  ids.forEach((id) => { const it = c.find((i) => String(i.id) === String(id));
+    if (it) it.qty += 1; else c.push({ id, qty: 1 }); });
+  setCart(c); toast('اتضاف الطقم كامل للسلة 🛒');
+  if (goCart) location.hash = '#/cart';
+}
+function companionBox(p, comps) {
+  if (!comps.length) return '';
+  const total = Number(p.sale_price) + comps.reduce((n, x) => n + Number(x.sale_price), 0);
+  return `<div class="trust-card" style="margin-top:.8rem">
+    <b>🧩 ده جزء من طقم — ضيفي الباقي معاه في نفس القائمة:</b>
+    ${comps.map((x) => `<div style="display:flex;gap:.5rem;align-items:center;justify-content:space-between;margin-top:.5rem">
+      <span>${esc(x.name)} — <b>${money(x.sale_price)}</b></span>
+      <button class="btn small ghost" data-add-companion="${x.id}" data-base="${p.id}" type="button">ضيف معاه (+${Number(x.sale_price).toLocaleString('ar-EG')})</button></div>`).join('')}
+    <button class="btn" data-add-bundle="${[p.id, ...comps.map((x) => x.id)].join(',')}" type="button" style="width:100%;margin-top:.7rem">🛒 ضيف الطقم كامل للسلة (${money(total)})</button>
+    <small class="muted">الطقم بيتحسب في أوردر واحد والشحن مرة واحدة للمحل.</small></div>`;
+}
+function bindCompanionButtons() {
+  app().querySelectorAll('[data-add-companion]').forEach((b) =>
+    b.onclick = () => addBundleToCart([b.dataset.base, b.dataset.addCompanion], false));
+  app().querySelectorAll('[data-add-bundle]').forEach((b) =>
+    b.onclick = () => addBundleToCart(b.dataset.addBundle.split(','), true));
+}
+
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, 3500);
@@ -141,6 +173,8 @@ const demo = {
     { id: 'p2', shop_id: 's1', name: 'تيشيرت رجالي تجريبي', description: 'منتج تجريبي للمعاينة.', category: 'clothes', subcategory: 'men', image_url: '', wholesale_price: 120, sale_price: 190, profit: 70, stock: 30, active: true },
     { id: 'p3', shop_id: 's1', name: 'كوتشي أطفالي تجريبي', description: 'منتج تجريبي للمعاينة.', category: 'shoes', subcategory: 'kids', image_url: '', wholesale_price: 180, sale_price: 260, profit: 80, stock: 0, active: true },
     { id: 'p4', shop_id: 's2', name: 'شنطة يد تجريبية', description: 'منتج تجريبي للمعاينة.', category: 'bags', subcategory: '', image_url: '', wholesale_price: 250, sale_price: 380, profit: 130, stock: 3, active: true },
+    { id: 'p6', shop_id: 's2', name: 'كاب تجريبي — Et005', description: 'جزء من طقم تجريبي.', category: 'clothes', subcategory: 'women', image_url: '', wholesale_price: 350, sale_price: 450, profit: 100, stock: 50, active: true },
+    { id: 'p7', shop_id: 's2', name: 'جيبة تجريبية — Et005', description: 'جزء من طقم تجريبي.', category: 'clothes', subcategory: 'women', image_url: '', wholesale_price: 300, sale_price: 400, profit: 100, stock: 50, active: true },
     { id: 'p5', shop_id: 's1', name: 'حذاء رياضي تجريبي', description: 'منتج تجريبي للمعاينة.', category: 'shoes', subcategory: 'men', image_url: '', wholesale_price: 300, sale_price: 450, profit: 150, stock: 20, active: true },
   ],
   orders: [],
@@ -713,18 +747,20 @@ async function viewProduct(id) {
           ومصاريف الشحن حسب المحافظة وبتتضاف على الإجمالي.
         </div>
         ${lowBadge(p)}
+        ${p.available ? companionBox(p, companionsOf(all, p)) : ''}
         ${p.available ? `<a class="btn" href="#/order/${p.id}">اطلب دلوقتي</a>
           <button class="btn ghost" data-add-cart="${p.id}" type="button" style="margin-top:.6rem">🛒 ضيفي للسلة وكملّي تسوق</button>`
           : '<button class="btn" disabled>نفد من المخزون</button>'}
       </div>
     </div>`;
-  bindCartButtons();
+  bindCartButtons(); bindCompanionButtons();
 }
 
 async function viewOrder(id) {
   const all = await dbPublicProducts();
   const p = all.find((x) => String(x.id) === String(id));
   if (!p || !p.available) { app().innerHTML = '<div class="empty">المنتج ده مش متاح للطلب حاليًا</div>'; return; }
+  const comps = companionsOf(all, p);
   app().innerHTML = `
     <div class="panel" style="max-width:640px;margin:auto">
       <h2 style="margin-top:0">تسجيل أوردر</h2>
@@ -738,6 +774,11 @@ async function viewOrder(id) {
           ${GOVS.map((g) => `<option>${g}</option>`).join('')}</select>
         <label>العنوان بالتفصيل *</label><textarea name="address" required minlength="5" rows="2"></textarea>
         <label>ملاحظات (اختياري)</label><input name="notes">
+        ${comps.length ? `<div class="trust-card"><b>🧩 ضيفي باقي الطقم في نفس الأوردر:</b>
+          ${comps.map((x) => `<label style="display:flex;gap:.5rem;align-items:center;margin-top:.5rem">
+            <input type="checkbox" name="companion" value="${x.id}" style="width:auto">
+            <span>ضيف معاه: ${esc(x.name)} (+${money(x.sale_price)})</span></label>`).join('')}
+          <small class="muted">لو اخترتيهم هيتسجلوا سوا في أوردر واحد والشحن مرة واحدة.</small></div>` : ''}
         <div id="shipSummary" class="trust-card">اختار المحافظة عشان يظهر الشحن والإجمالي.</div>
         <div class="form-grid">
           <div><label>الكمية *</label><input name="quantity" type="number" value="1" min="1" max="${p.stock}" required></div>
@@ -751,15 +792,19 @@ async function viewOrder(id) {
         <button class="btn" style="width:100%;margin-top:1rem" type="submit">تأكيد الأوردر</button>
       </form>
     </div>`;
+  const chosenComps = () => [...$('#orderForm').querySelectorAll('input[name=companion]:checked')]
+    .map((c) => comps.find((x) => String(x.id) === c.value)).filter(Boolean);
   const updShip = () => {
     const gov = $('#orderForm').governorate.value;
     const qty = Math.max(1, Number($('#orderForm').quantity.value) || 1);
     const fee = shippingFee(p.shipping_rates, gov);
+    const itemsTotal = (Number(p.sale_price) + chosenComps().reduce((n, x) => n + Number(x.sale_price), 0)) * qty;
     $('#shipSummary').innerHTML = fee === null
       ? 'اختار المحافظة عشان يظهر الشحن والإجمالي.'
-      : `سعر المنتج: <b>${money(p.sale_price * qty)}</b> + شحن ${esc(gov)}: <b>${money(fee)}</b>` +
-        `<br>الإجمالي بالشحن: <b class="price">${money(p.sale_price * qty + fee)}</b>`;
+      : `سعر ${chosenComps().length ? 'الطقم' : 'المنتج'}: <b>${money(itemsTotal)}</b> + شحن ${esc(gov)}: <b>${money(fee)}</b>` +
+        `<br>الإجمالي بالشحن: <b class="price">${money(itemsTotal + fee)}</b>`;
   };
+  $('#orderForm').querySelectorAll('input[name=companion]').forEach((c) => c.onchange = updShip);
   $('#orderForm').governorate.onchange = updShip;
   $('#orderForm').quantity.oninput = updShip;
   const depInput = $('#orderForm').deposit;
@@ -774,7 +819,18 @@ async function viewOrder(id) {
     const btn = e.target.querySelector('button[type=submit]');
     btn.disabled = true; btn.textContent = 'جاري التسجيل…';
     try {
-      const num = await dbPlaceOrder({
+      const chosen = chosenComps();
+      const common = {
+        customer_name: f.get('customer_name'), customer_phone: f.get('customer_phone'),
+        governorate: f.get('governorate'), address: f.get('address'),
+        notes: f.get('notes'), marketer: f.get('marketer'),
+        deposit_file: f.get('deposit') && f.get('deposit').size ? f.get('deposit') : null,
+      };
+      const num = chosen.length
+        ? await dbPlaceCartOrder(
+            [{ product_id: p.id, quantity: Number(f.get('quantity')) },
+             ...chosen.map((x) => ({ product_id: x.id, quantity: Number(f.get('quantity')) }))], common)
+        : await dbPlaceOrder({
         product_id: p.id, quantity: Number(f.get('quantity')),
         customer_name: f.get('customer_name'), customer_phone: f.get('customer_phone'),
         governorate: f.get('governorate'), address: f.get('address'),
