@@ -17,7 +17,39 @@ const STATUS = {
 };
 const GOVS = ['القاهرة','الجيزة','الإسكندرية','الدقهلية','البحر الأحمر','البحيرة','الفيوم','الغربية',
   'الإسماعيلية','المنوفية','المنيا','القليوبية','الوادي الجديد','السويس','الشرقية','أسوان','أسيوط',
-  'بني سويف','بورسعيد','دمياط','جنوب سيناء','كفر الشيخ','مطروح','الأقصر','قنا','شمال سيناء','سوهاج'];
+  'بني سويف','بورسعيد','دمياط','كفر الشيخ','الأقصر','قنا','شمال سيناء','سوهاج'];
+/* مناطق الشحن وأسعارها الافتراضية (قائمة سوبر إكسبريس من الإسكندرية) —
+   الأدمن يقدر يعدلها لكل محل. جنوب سيناء ومطروح مش في القائمة فمش متاحين للشحن (أمر حمودي) */
+const SHIP_ZONES = [
+  ['alexandria', 'الإسكندرية', 50],
+  ['delta_canal', 'الدلتا وقناة السويس', 80],
+  ['cairo_giza', 'القاهرة والجيزة', 80],
+  ['upper_egypt', 'وجه قبلي والصعيد', 100],
+  ['red_sea', 'البحر الأحمر', 120],
+  ['far', 'الوادي الجديد وشمال سيناء', 150],
+];
+const GOV_ZONE = {
+  'الإسكندرية': 'alexandria',
+  'البحيرة': 'delta_canal', 'كفر الشيخ': 'delta_canal', 'الغربية': 'delta_canal',
+  'المنوفية': 'delta_canal', 'القليوبية': 'delta_canal', 'الشرقية': 'delta_canal',
+  'الدقهلية': 'delta_canal', 'دمياط': 'delta_canal', 'بورسعيد': 'delta_canal',
+  'الإسماعيلية': 'delta_canal', 'السويس': 'delta_canal',
+  'القاهرة': 'cairo_giza', 'الجيزة': 'cairo_giza',
+  'الفيوم': 'upper_egypt', 'بني سويف': 'upper_egypt', 'المنيا': 'upper_egypt',
+  'أسيوط': 'upper_egypt', 'سوهاج': 'upper_egypt', 'قنا': 'upper_egypt',
+  'الأقصر': 'upper_egypt', 'أسوان': 'upper_egypt',
+  'البحر الأحمر': 'red_sea',
+  'الوادي الجديد': 'far', 'شمال سيناء': 'far',
+};
+const defaultShipRates = () => Object.fromEntries(SHIP_ZONES.map(([k, , v]) => [k, v]));
+const shipRatesOf = (rates) => ({ ...defaultShipRates(), ...(rates || {}) });
+const shippingFee = (rates, gov) => {
+  const zone = GOV_ZONE[gov];
+  return zone ? Number(shipRatesOf(rates)[zone] ?? 0) : null;
+};
+const orderGrand = (o) => Number(o.total || 0) + Number(o.shipping_fee || 0);
+const shipLine = (o) => Number(o.shipping_fee || 0) > 0
+  ? `<br><span class="muted small">شحن ${esc(o.governorate || '')}: ${money(o.shipping_fee)} — الإجمالي بالشحن: <b>${money(orderGrand(o))}</b></span>` : '';
 
 const $ = (s, el) => (el || document).querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) =>
@@ -92,8 +124,8 @@ const DB = { profile: null };
 const demoNow = Date.now();
 const demo = {
   shops: [
-    { id: 's1', name: 'محمد محمود', code: 'MM', phone: '01000000001', active: true },
-    { id: 's2', name: 'نَسْج', code: 'NSG', phone: '01000000002', active: true },
+    { id: 's1', name: 'محمد محمود', code: 'MM', phone: '01000000001', active: true, shipping_rates: defaultShipRates() },
+    { id: 's2', name: 'نَسْج', code: 'NSG', phone: '01000000002', active: true, shipping_rates: defaultShipRates() },
   ],
   teamLeaders: [
     { id: 't1', name: 'سارة أحمد', code: 'TL01', active: true },
@@ -130,6 +162,7 @@ const demo = {
       quantity: qty, unit_sale_price: p.sale_price, unit_wholesale_price: p.wholesale_price,
       unit_profit: p.profit, total: p.sale_price * qty, status,
       customer_name: cust, customer_phone: '01012345678', governorate: 'سوهاج',
+      shipping_fee: shippingFee((demo.shops.find((s) => s.id === p.shop_id) || {}).shipping_rates, 'سوهاج'),
       address: 'عنوان تجريبي — شارع الجمهورية', notes: '',
       created_at: new Date(demoNow - hoursAgo * 3600e3).toISOString(),
     });
@@ -158,7 +191,8 @@ const demoId = (p) => p + (++demoUid);
 async function dbPublicProducts() {
   if (DEMO) return demo.products.filter((p) => p.active &&
     (demo.shops.find((s) => s.id === p.shop_id) || {}).active)
-    .map((p) => ({ ...p, shop_name: demoShopName(p.shop_id), available: p.stock > 0 }));
+    .map((p) => ({ ...p, shop_name: demoShopName(p.shop_id), available: p.stock > 0,
+      shipping_rates: (demo.shops.find((s) => s.id === p.shop_id) || {}).shipping_rates }));
   const { data, error } = await sb.from('public_products').select('*').order('name');
   if (error) throw new Error(error.message);
   return data;
@@ -190,6 +224,7 @@ async function dbPlaceOrder(o) {
       unit_profit: p.profit, total: p.sale_price * o.quantity, status: 'new',
       customer_name: o.customer_name, customer_phone: o.customer_phone,
       governorate: o.governorate, address: o.address, notes: o.notes,
+      shipping_fee: o.shipping_fee ?? shippingFee((demo.shops.find((s) => s.id === p.shop_id) || {}).shipping_rates, o.governorate) ?? 0,
       deposit_image: o.deposit_file ? URL.createObjectURL(o.deposit_file) : null,
       order_group: o.order_group || null,
       created_at: new Date().toISOString() };
@@ -218,9 +253,15 @@ async function dbPlaceCartOrder(items, o) {
   /* items: [{product_id, quantity}] — أوردر واحد لكل منتج مربوطين برقم مجموعة */
   if (DEMO) {
     const group = 'grp-' + Date.now();
-    const nums = [];
-    for (const it of items) nums.push(await dbPlaceOrder({ ...o, product_id: it.product_id,
-      quantity: it.quantity, order_group: group }));
+    const nums = []; const seenShops = new Set();
+    for (const it of items) {
+      const prod = demo.products.find((x) => x.id === it.product_id);
+      const firstOfShop = prod && !seenShops.has(prod.shop_id);
+      if (prod) seenShops.add(prod.shop_id);
+      nums.push(await dbPlaceOrder({ ...o, product_id: it.product_id,
+        quantity: it.quantity, order_group: group,
+        shipping_fee: firstOfShop ? undefined : 0 }));
+    }
     return nums.join(' + ');
   }
   let depositPath = null;
@@ -697,6 +738,7 @@ async function viewOrder(id) {
           ${GOVS.map((g) => `<option>${g}</option>`).join('')}</select>
         <label>العنوان بالتفصيل *</label><textarea name="address" required minlength="5" rows="2"></textarea>
         <label>ملاحظات (اختياري)</label><input name="notes">
+        <div id="shipSummary" class="trust-card">اختار المحافظة عشان يظهر الشحن والإجمالي.</div>
         <div class="form-grid">
           <div><label>الكمية *</label><input name="quantity" type="number" value="1" min="1" max="${p.stock}" required></div>
           <div><label>كود أو اسم المسوقة أو التيم ليدر *</label><input name="marketer" required placeholder="مثال: M001 أو كود التيم ليدر"></div>
@@ -709,6 +751,17 @@ async function viewOrder(id) {
         <button class="btn" style="width:100%;margin-top:1rem" type="submit">تأكيد الأوردر</button>
       </form>
     </div>`;
+  const updShip = () => {
+    const gov = $('#orderForm').governorate.value;
+    const qty = Math.max(1, Number($('#orderForm').quantity.value) || 1);
+    const fee = shippingFee(p.shipping_rates, gov);
+    $('#shipSummary').innerHTML = fee === null
+      ? 'اختار المحافظة عشان يظهر الشحن والإجمالي.'
+      : `سعر المنتج: <b>${money(p.sale_price * qty)}</b> + شحن ${esc(gov)}: <b>${money(fee)}</b>` +
+        `<br>الإجمالي بالشحن: <b class="price">${money(p.sale_price * qty + fee)}</b>`;
+  };
+  $('#orderForm').governorate.onchange = updShip;
+  $('#orderForm').quantity.oninput = updShip;
   const depInput = $('#orderForm').deposit;
   depInput.onchange = () => {
     const file = depInput.files[0];
@@ -740,6 +793,7 @@ async function viewOrder(id) {
   };
 }
 
+let cartGov = '';
 async function viewCart() {
   const all = await dbPublicProducts();
   let cart = getCart().filter((i) => all.some((p) => String(p.id) === String(i.id)));
@@ -759,14 +813,14 @@ async function viewCart() {
         <b>${money(r.p.sale_price * Math.min(r.qty, r.p.stock))}</b>
         <button class="btn small danger" data-cart-del="${r.p.id}" type="button">حذف</button>
       </div>`).join('')}
-      <p style="font-size:1.15rem">الإجمالي: <b class="price">${money(total)}</b>
-        <span class="muted small">(مصاريف الشحن حسب المحافظة وبتتضاف على الإجمالي)</span></p>
+      <p style="font-size:1.15rem">إجمالي المنتجات: <b class="price">${money(total)}</b></p>
+      <div id="cartShipSummary" class="trust-card">اختار المحافظة عشان يظهر الشحن والإجمالي النهائي.</div>
       <form id="cartForm">
         <label>اسم العميل *</label><input name="customer_name" required minlength="2">
         <label>رقم الموبايل *</label><input name="customer_phone" required inputmode="tel" minlength="8" placeholder="01xxxxxxxxx">
         <label>المحافظة *</label>
         <select name="governorate" required><option value="">اختار المحافظة</option>
-          ${GOVS.map((g) => `<option>${g}</option>`).join('')}</select>
+          ${GOVS.map((g) => `<option ${g === cartGov ? 'selected' : ''}>${g}</option>`).join('')}</select>
         <label>العنوان بالتفصيل *</label><textarea name="address" required minlength="5" rows="2"></textarea>
         <label>ملاحظات (اختياري)</label><input name="notes">
         <label>كود أو اسم المسوقة أو التيم ليدر *</label>
@@ -788,6 +842,25 @@ async function viewCart() {
     setCart(getCart().filter((i) => String(i.id) !== b.dataset.cartDel)); viewCart();
   });
   const form = $('#cartForm'); if (!form) return;
+  const updCartShip = () => {
+    cartGov = form.governorate.value;
+    if (!cartGov) { $('#cartShipSummary').textContent =
+      'اختار المحافظة عشان يظهر الشحن والإجمالي النهائي.'; return; }
+    const byShop = {};
+    rows.filter((r) => r.p.stock > 0).forEach((r) => {
+      const key = r.p.shop_id || r.p.shop_name || r.p.id;
+      if (!(key in byShop)) byShop[key] = { name: r.p.shop_name || 'المحل',
+        fee: shippingFee(r.p.shipping_rates, cartGov) ?? 0 };
+    });
+    const shipTotal = Object.values(byShop).reduce((sum, x) => sum + x.fee, 0);
+    const lines = Object.values(byShop).map((x) =>
+      `شحن ${esc(x.name)} لـ${esc(cartGov)}: <b>${money(x.fee)}</b>`).join('<br>');
+    $('#cartShipSummary').innerHTML =
+      `إجمالي المنتجات: <b>${money(total)}</b><br>${lines}` +
+      `<br>الإجمالي النهائي بالشحن: <b class="price">${money(total + shipTotal)}</b>`;
+  };
+  form.governorate.onchange = updCartShip;
+  if (cartGov) updCartShip();
   form.deposit.onchange = () => {
     const file = form.deposit.files[0];
     $('#depPrev').innerHTML = file
@@ -1063,7 +1136,7 @@ function ordersTable(orders, withStatusSelect) {
           <span class="muted small">${esc(o.team_leader_name || '')}</span></td>
       <td>${esc(o.customer_name)}<br><span dir="ltr">${esc(o.customer_phone)}</span><br>
           <span class="muted small">${esc(o.governorate)} — ${esc(o.address)}${o.notes ? ' — ' + esc(o.notes) : ''}</span></td>
-      <td>${o.quantity} × ${money(o.unit_sale_price)}<br><b>${money(o.total)}</b><br>
+      <td>${o.quantity} × ${money(o.unit_sale_price)}<br><b>${money(o.total)}</b>${shipLine(o)}<br>
           <span class="muted small">ربح: ${money(o.unit_profit * o.quantity)}</span></td>
       <td class="small">${fmtDate(o.created_at)}</td>
       <td>${withStatusSelect ? `<select data-order-status="${o.id}" style="min-width:120px">
@@ -1079,10 +1152,10 @@ function exportShopCsv(shopId) {
   const d = adminData;
   const shop = d.shops.find((s) => s.id === shopId);
   const rows = d.orders.filter((o) => o.shop_id === shopId);
-  const head = ['رقم الأوردر','التاريخ','المنتج','الكمية','سعر البيع','السعر الأصلي','الربح','الإجمالي',
+  const head = ['رقم الأوردر','التاريخ','المنتج','الكمية','سعر البيع','السعر الأصلي','الربح','الإجمالي','الشحن','الإجمالي بالشحن',
     'اسم العميل','الموبايل','المحافظة','العنوان','ملاحظات','الحالة'];
   const csv = '﻿' + [head, ...rows.map((o) => [o.order_number, o.created_at, o.product_name,
-    o.quantity, o.unit_sale_price, o.unit_wholesale_price, o.unit_profit * o.quantity, o.total,
+    o.quantity, o.unit_sale_price, o.unit_wholesale_price, o.unit_profit * o.quantity, o.total, o.shipping_fee || 0, orderGrand(o),
     o.customer_name, o.customer_phone, o.governorate, o.address, o.notes, (STATUS[o.status] || [o.status])[0]])]
     .map((r) => r.map((c) => '"' + String(c ?? '').replace(/"/g, '""') + '"').join(',')).join('\n');
   const a = document.createElement('a');
@@ -1117,6 +1190,7 @@ function dailyReportHtml(d) {
       <div class="stat"><b>${cnt('shipped')}</b><span>اتشحن</span></div>
       <div class="stat"><b>${cnt('rejected')}</b><span>مرفوض</span></div>
       <div class="stat"><b>${money(rows.reduce((s, o) => s + Number(o.total), 0))}</b><span>إجمالي المبيعات</span></div>
+      <div class="stat"><b>${money(rows.reduce((s, o) => s + Number(o.shipping_fee || 0), 0))}</b><span>إجمالي الشحن</span></div>
       <div class="stat"><b>${money(rows.reduce((s, o) => s + o.unit_profit * o.quantity, 0))}</b><span>إجمالي الربح</span></div>
     </div>
     ${by('shop_name', 'حسب المحل')}${by('team_leader_name', 'حسب التيم ليدر')}${by('marketer_name', 'حسب المسوقة')}
@@ -1124,9 +1198,9 @@ function dailyReportHtml(d) {
 }
 function exportDailyCsv(d) {
   const rows = d.orders.filter((o) => localDateKey(o.created_at) === reportDate);
-  const head = ['رقم الأوردر','التاريخ','المنتج','المحل','المسوقة','التيم ليدر','الكمية','الإجمالي','الربح','العميل','الموبايل','المحافظة','الحالة'];
+  const head = ['رقم الأوردر','التاريخ','المنتج','المحل','المسوقة','التيم ليدر','الكمية','الإجمالي','الشحن','الإجمالي بالشحن','الربح','العميل','الموبايل','المحافظة','الحالة'];
   const csv = '\ufeff' + [head, ...rows.map((o) => [o.order_number, o.created_at, o.product_name, o.shop_name,
-    o.marketer_name, o.team_leader_name, o.quantity, o.total, o.unit_profit * o.quantity,
+    o.marketer_name, o.team_leader_name, o.quantity, o.total, o.shipping_fee || 0, orderGrand(o), o.unit_profit * o.quantity,
     o.customer_name, o.customer_phone, o.governorate, (STATUS[o.status] || [o.status])[0]])]
     .map((r) => r.map((c) => '"' + String(c ?? '').replace(/"/g, '""') + '"').join(',')).join('\n');
   const a = document.createElement('a');
@@ -1290,6 +1364,11 @@ function accountModal(kind, row) {
       'required pattern="[A-Za-z0-9_-]{1,30}" title="حروف إنجليزي وأرقام و - و _ بس، لحد 30 حرف" placeholder="اكتب أي كود يعجبك"')}
     ${isShop ? '<small class="muted">الكود ده هو كود دخول المحل — اكتبه زي ما تحب (حروف إنجليزي وأرقام و - و _ لحد 30 حرف)، ولو سبته فاضي هنقترح عليك كود من حروف الاسم.</small>' : ''}
     ${isShop ? field('موبايل المحل', 'phone', row?.phone) : ''}
+    ${isShop ? `<div style="grid-column:1/-1"><b>أسعار شحن المحل حسب المنطقة (جنيه)</b>
+      <div class="form-grid" style="margin-top:.4rem">${SHIP_ZONES.map(([k, label]) =>
+        field(label, 'ship_' + k, shipRatesOf(row?.shipping_rates)[k],
+          'type="number" min="0" step="1" required')).join('')}</div>
+      <small class="muted">دي الأسعار اللي هتظهر للمسوقة لما تختار محافظة العميلة، وتتسجل على الأوردر.</small></div>` : ''}
     ${row ? checkField('الحالة', 'active', row.active)
           : field('كلمة سر الدخول (10+ حروف وأرقام) *', 'password', '', 'type="password" required minlength="10" autocomplete="new-password"')}
     </div><div id="accMsg"></div>
@@ -1313,13 +1392,15 @@ function accountModal(kind, row) {
       const taken = [...adminData.shops, ...adminData.teamLeaders]
         .some((x) => x.id !== row?.id && x.code.toUpperCase() === f.code.toUpperCase());
       if (taken) throw new Error('الكود ده مستخدم قبل كده لمحل أو تيم ليدر — اختار كود تاني');
+      const shipRates = isShop ? Object.fromEntries(SHIP_ZONES.map(([k]) =>
+        [k, Math.max(0, Number(f['ship_' + k]) || 0)])) : null;
       if (row) {
         if (f.code !== row.code) await dbUpdateLoginCode(row.code, f.code);
         await dbSave(kind, { id: row.id, name: f.name, code: f.code,
-          ...(isShop ? { phone: f.phone } : {}), active: f.active === 'true' });
+          ...(isShop ? { phone: f.phone, shipping_rates: shipRates } : {}), active: f.active === 'true' });
       } else {
         const saved = await dbSave(kind, { name: f.name, code: f.code,
-          ...(isShop ? { phone: f.phone } : {}), active: true });
+          ...(isShop ? { phone: f.phone, shipping_rates: shipRates } : {}), active: true });
         try {
           await dbCreateAccount(isShop ? 'shop' : 'team_leader', f.code, f.password, f.name, saved.id);
         } catch (accErr) {
@@ -1489,7 +1570,7 @@ async function viewTeam() {
           <td>${esc(o.product_name)}<br><span class="muted small">${esc(o.shop_name)} (${esc(o.shop_code)})</span></td>
           <td>${esc(o.customer_name || '')}<br><span dir="ltr">${esc(o.customer_phone || '')}</span><br>
               <span class="muted small">${esc(o.governorate || '')} — ${esc(o.address || '')}${o.notes ? ' — ' + esc(o.notes) : ''}</span></td>
-          <td>${o.quantity} × ${money(o.unit_sale_price)}<br><b>${money(o.total)}</b></td>
+          <td>${o.quantity} × ${money(o.unit_sale_price)}<br><b>${money(o.total)}</b>${shipLine(o)}</td>
           <td class="small">${fmtDate(o.created_at)}</td>
           <td>${({new:['shipped','delivered','rejected'],confirmed:['shipped','delivered','rejected'],shipped:['new','delivered','rejected'],delivered:['new','shipped','rejected'],rejected:['new','shipped','delivered'],returned:['new','shipped','delivered']}[o.status])
             ? `<select data-team-status="${o.id}" style="min-width:120px">
@@ -1530,7 +1611,7 @@ async function viewShop() {
           <td>${esc(o.product_name)}</td>
           <td>${esc(o.customer_name)}<br><span dir="ltr">${esc(o.customer_phone)}</span><br>
               <span class="muted small">${esc(o.governorate)} — ${esc(o.address)}${o.notes ? ' — ' + esc(o.notes) : ''}</span></td>
-          <td>${o.quantity} × ${money(o.unit_sale_price)}<br><b>${money(o.total)}</b></td>
+          <td>${o.quantity} × ${money(o.unit_sale_price)}<br><b>${money(o.total)}</b>${shipLine(o)}</td>
           <td>${money(o.unit_wholesale_price)}<br><span class="muted small">ربح: ${money(o.unit_profit * o.quantity)}</span></td>
           <td class="small">${fmtDate(o.created_at)}</td>
           <td>${({new:['confirmed','rejected'],confirmed:['shipped','rejected'],shipped:['delivered','returned']}[o.status])
