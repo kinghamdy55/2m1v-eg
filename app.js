@@ -83,7 +83,7 @@ const productCode = (p) => { const m = String(p?.name || '').match(/[—-]\s*([A
 function companionsOf(all, p) {
   const code = productCode(p); if (!code) return [];
   return all.filter((x) => String(x.id) !== String(p.id) && productCode(x) === code &&
-    ((p.shop_id && x.shop_id === p.shop_id) || (!p.shop_id && x.shop_name === p.shop_name)) && x.available);
+    p.shop_id && x.shop_id === p.shop_id && x.available);
 }
 function addBundleToCart(ids, goCart) {
   const c = getCart();
@@ -225,14 +225,20 @@ let demoUid = 100;
 const demoId = (p) => p + (++demoUid);
 
 /* ---------- عمليات موحدة (Demo / Live) ---------- */
+/* سرية البراندات: أسماء المحلات للأدمن بس — تنقية أي اسم براند تسرب لاسم/وصف منتج عام */
+const BRAND_NAMES = ['Eckoo footwear','اطلاله','اطلال','جوجو ستايل','يمني فاشون','جوري ستور'];
+const scrubBrand = (v) => BRAND_NAMES.reduce((t, b) => t.split(b).join(''), String(v || ''))
+  .replace(/براند\s*—/g, '').replace(/من\s*،/g, '،').replace(/[ \t]{2,}/g, ' ').trim();
+const publicProduct = (p) => { const { shop_name, ...rest } = p;
+  return { ...rest, name: scrubBrand(p.name), description: scrubBrand(p.description) }; };
 async function dbPublicProducts() {
   if (DEMO) return demo.products.filter((p) => p.active &&
     (demo.shops.find((s) => s.id === p.shop_id) || {}).active)
-    .map((p) => ({ ...p, shop_name: demoShopName(p.shop_id), available: p.stock > 0,
+    .map((p) => publicProduct({ ...p, available: p.stock > 0,
       shipping_rates: (demo.shops.find((s) => s.id === p.shop_id) || {}).shipping_rates }));
   const { data, error } = await sb.from('public_products').select('*').order('name');
   if (error) throw new Error(error.message);
-  return data;
+  return data.map(publicProduct);
 }
 
 const depositExt = (f) => { const e = (f.name.split('.').pop() || '').toLowerCase();
@@ -558,7 +564,7 @@ async function dbTeamData() {
         const v = demoOrderView(o);
         return { id: v.id, order_number: v.order_number, quantity: v.quantity, total: v.total,
           status: v.status, created_at: v.created_at, marketer_name: v.marketer_name,
-          marketer_code: v.marketer_code, shop_name: v.shop_name, shop_code: v.shop_code,
+          marketer_code: v.marketer_code,
           product_name: v.product_name, customer_name: v.customer_name,
           customer_phone: v.customer_phone, governorate: v.governorate, address: v.address,
           notes: v.notes, unit_sale_price: v.unit_sale_price,
@@ -580,17 +586,17 @@ async function dbShopData() {
   if (DEMO) {
     const shopId = DB.profile.shop_id;
     return {
-      shop: demo.shops.find((s) => s.id === shopId),
+      shop: (() => { const sh = demo.shops.find((s) => s.id === shopId) || {}; return { id: sh.id, code: sh.code }; })(),
       products: demo.products.filter((p) => p.shop_id === shopId),
       orders: demo.orders.filter((o) => o.shop_id === shopId).map((o) => {
         const v = demoOrderView(o);
-        const { marketer_name, marketer_code, team_leader_name, ...rest } = v;
+        const { marketer_name, marketer_code, team_leader_name, shop_name, shop_code, ...rest } = v;
         return rest;
       }),
     };
   }
   const [shop, prods, ords] = await Promise.all([
-    sb.from('shops').select('*').eq('id', DB.profile.shop_id).maybeSingle(),
+    sb.from('shops').select('id,code,active,shipping_rates').eq('id', DB.profile.shop_id).maybeSingle(),
     sb.from('products').select('*').order('created_at', { ascending: false }),
     sb.from('shop_orders').select('*').order('created_at', { ascending: false }).limit(1000),
   ]);
@@ -912,13 +918,13 @@ async function viewCart() {
       'اختار المحافظة عشان يظهر الشحن والإجمالي النهائي.'; return; }
     const byShop = {};
     rows.filter((r) => r.p.stock > 0).forEach((r) => {
-      const key = r.p.shop_id || r.p.shop_name || r.p.id;
-      if (!(key in byShop)) byShop[key] = { name: r.p.shop_name || 'المحل',
-        fee: shippingFee(r.p.shipping_rates, cartGov) ?? 0 };
+      const key = r.p.shop_id || r.p.id;
+      if (!(key in byShop)) byShop[key] = { fee: shippingFee(r.p.shipping_rates, cartGov) ?? 0 };
     });
     const shipTotal = Object.values(byShop).reduce((sum, x) => sum + x.fee, 0);
-    const lines = Object.values(byShop).map((x) =>
-      `شحن ${esc(x.name)} لـ${esc(cartGov)}: <b>${money(x.fee)}</b>`).join('<br>');
+    const fees = Object.values(byShop);
+    const lines = fees.map((x, i) =>
+      `شحن${fees.length > 1 ? ' شحنة ' + (i + 1) : ''} لـ${esc(cartGov)}: <b>${money(x.fee)}</b>`).join('<br>');
     $('#cartShipSummary').innerHTML =
       `إجمالي المنتجات: <b>${money(total)}</b><br>${lines}` +
       `<br>الإجمالي النهائي بالشحن: <b class="price">${money(total + shipTotal)}</b>`;
@@ -1645,13 +1651,13 @@ async function viewTeam() {
       </tbody></table></div></div>
     <div class="panel"><h3>أوردرات فريقك — بيانات العميل والشحن كاملة</h3>
       ${d.orders.length ? `<div class="table-wrap"><table><thead><tr>
-        <th>رقم الأوردر</th><th>المسوقة</th><th>المحل / الصنف</th><th>العميل والشحن</th>
+        <th>رقم الأوردر</th><th>المسوقة</th><th>الصنف</th><th>العميل والشحن</th>
         <th>كمية / إجمالي</th><th>التاريخ</th><th>الحالة</th></tr></thead><tbody>
         ${d.orders.map((o) => `<tr><td><b>${esc(o.order_number)}</b></td>
           <td>${o.marketer_is_team_leader ? '<b>انتي</b>' : esc(o.marketer_name || '')}
             <span class="muted small">(${esc(o.marketer_code || '')})</span>
             ${o.marketer_is_team_leader ? '<br><span class="badge warn">تيم ليدر مسوقة</span>' : ''}</td>
-          <td>${esc(o.product_name)}<br><span class="muted small">${esc(o.shop_name)} (${esc(o.shop_code)})</span></td>
+          <td>${esc(o.product_name)}</td>
           <td>${esc(o.customer_name || '')}<br><span dir="ltr">${esc(o.customer_phone || '')}</span><br>
               <span class="muted small">${esc(o.governorate || '')} — ${esc(o.address || '')}${o.notes ? ' — ' + esc(o.notes) : ''}</span></td>
           <td>${o.quantity} × ${money(o.unit_sale_price)}<br><b>${money(o.total)}</b>${shipLine(o)}</td>
@@ -1676,7 +1682,7 @@ async function viewShop() {
   if (!DB.profile || DB.profile.role !== 'shop') { location.hash = '#/login'; return; }
   const d = await dbShopData();
   app().innerHTML = `
-    <h2 class="section">داشبورد المحل — ${esc(d.shop?.name || DB.profile.display_name)}
+    <h2 class="section">داشبورد المحل
       <span class="muted small">(${esc(d.shop?.code || DB.profile.code)})</span></h2>
     <div class="stats">
       <div class="stat"><b>${d.products.length}</b><span>منتجاتك</span></div>
