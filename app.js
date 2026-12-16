@@ -534,13 +534,18 @@ async function dbCreateAccount(role, code, password, name, linkId) {
     shop_id: role === 'shop' ? linkId : null,
     team_leader_id: role === 'team_leader' ? linkId : null });
 }
-async function dbResetPassword(code, password) {
+async function dbCreateOrResetPassword(code, password, role, name, linkId) {
   if (DEMO) {
     const u = demo.users.find((x) => x.code.toUpperCase() === code.toUpperCase());
-    if (!u) throw new Error('مفيش حساب دخول بالكود ده');
-    u.password = password; return;
+    if (u) { u.password = password; return { ok: true, created: false }; }
+    demo.users.push({ code, password, role, display_name: name,
+      shop_id: role === 'shop' ? linkId : null,
+      team_leader_id: role === 'team_leader' ? linkId : null });
+    return { ok: true, created: true };
   }
-  return callEdge({ action: 'reset_password', code, password });
+  return callEdge({ action: 'create_or_reset_password', code, password, role, name,
+    shop_id: role === 'shop' ? linkId : null,
+    team_leader_id: role === 'team_leader' ? linkId : null });
 }
 async function dbUpdateLoginCode(oldCode, newCode) {
   if (DEMO) {
@@ -1133,7 +1138,7 @@ async function viewAdmin() {
         <td>${s.active ? '<span class="badge ok">مفعّل</span>' : '<span class="badge bad">موقوف</span>'}</td>
         <td><div class="row-actions">
           <button class="btn small ghost" data-edit-shop="${s.id}">تعديل</button>
-          <button class="btn small ghost" data-reset-pw="${esc(s.code)}">كلمة سر جديدة</button>
+          <button class="btn small ghost" data-reset-pw="shop:${s.id}">إنشاء / كلمة سر الدخول</button>
           <button class="btn small ghost" data-export-shop="${s.id}">كشف CSV</button>
           <button class="btn small danger" data-delete="shop:${s.id}">حذف</button>
         </div></td></tr>`).join('') || '<tr><td colspan="7" class="empty">مفيش محلات لسه</td></tr>'}
@@ -1148,7 +1153,7 @@ async function viewAdmin() {
         <td>${t.active ? '<span class="badge ok">مفعّلة</span>' : '<span class="badge bad">موقوفة</span>'}</td>
         <td><div class="row-actions">
           <button class="btn small ghost" data-edit-tl="${t.id}">تعديل</button>
-          <button class="btn small ghost" data-reset-pw="${esc(t.code)}">كلمة سر جديدة</button>
+          <button class="btn small ghost" data-reset-pw="teamLeader:${t.id}">إنشاء / كلمة سر الدخول</button>
           <button class="btn small danger" data-delete="teamLeader:${t.id}">حذف</button>
         </div></td></tr>`).join('') || '<tr><td colspan="6" class="empty">مفيش تيم ليدرز لسه</td></tr>'}
       </tbody></table></div></div>`;
@@ -1320,7 +1325,11 @@ function bindAdminActions() {
   app().querySelectorAll('[data-export-shop]').forEach((b) =>
     b.onclick = () => exportShopCsv(b.dataset.exportShop));
   app().querySelectorAll('[data-reset-pw]').forEach((b) =>
-    b.onclick = () => resetPasswordModal(b.dataset.resetPw));
+    b.onclick = () => {
+      const [kind, id] = b.dataset.resetPw.split(/:(.+)/).filter(Boolean);
+      const row = (kind === 'shop' ? d.shops : d.teamLeaders).find((x) => x.id === id);
+      if (row) resetPasswordModal(kind === 'shop' ? 'shop' : 'team_leader', row);
+    });
 
   const addShop = $('#addShop'); if (addShop) addShop.onclick = () => shopModal(null);
   const addTL = $('#addTL'); if (addTL) addTL.onclick = () => teamLeaderModal(null);
@@ -1392,10 +1401,12 @@ function deleteConfirm(spec) {
   };
 }
 
-function resetPasswordModal(code) {
-  const bg = modal(`<h3>كلمة سر جديدة لحساب ${esc(code)}</h3>
-    <form id="rpForm"><label>كلمة المرور الجديدة (10+ حروف وأرقام)</label>
-    <input name="password" type="password" required minlength="10">
+function resetPasswordModal(role, row) {
+  const kindLabel = role === 'shop' ? 'المحل' : 'التيم ليدر';
+  const bg = modal(`<h3>حساب دخول ${kindLabel}: ${esc(row.name)} (${esc(row.code)})</h3>
+    <p class="muted">لو مفيش حساب دخول للكود ده هيتعمل حساب جديد بكلمة السر دي، ولو فيه حساب هتتغير كلمة سره.</p>
+    <form id="rpForm"><label>كلمة سر الدخول (10+ حروف وأرقام)</label>
+    <input name="password" type="password" required minlength="10" autocomplete="new-password">
     <div id="rpMsg"></div>
     <div class="row-actions" style="margin-top:1rem">
       <button class="btn" type="submit">حفظ</button>
@@ -1403,9 +1414,12 @@ function resetPasswordModal(code) {
   bg.querySelector('[data-close]').onclick = () => bg.remove();
   bg.querySelector('#rpForm').onsubmit = async (e) => {
     e.preventDefault();
-    try { await dbResetPassword(code, formObj(e.target).password);
-      bg.remove(); toast('اتغيرت كلمة السر ✅'); }
-    catch (err) { bg.querySelector('#rpMsg').innerHTML = `<div class="error">${esc(err.message)}</div>`; }
+    try {
+      const res = await dbCreateOrResetPassword(row.code, formObj(e.target).password, role, row.name, row.id);
+      bg.remove();
+      toast(res && res.created ? 'اتعمل حساب الدخول ✅ يقدر يدخل بالكود وكلمة السر دي'
+        : 'اتغيرت كلمة السر ✅');
+    } catch (err) { bg.querySelector('#rpMsg').innerHTML = `<div class="error">${esc(err.message)}</div>`; }
   };
 }
 
@@ -1462,7 +1476,7 @@ function accountModal(kind, row) {
         } catch (accErr) {
           throw new Error('اتحفظ ' + (isShop ? 'المحل' : 'التيم ليدر') +
             ' لكن حساب الدخول ما اتعملش: ' + accErr.message +
-            ' — عدّل الكود من زرار التعديل وحاول تاني، أو امسح وحاول من جديد');
+            ' — اعمله من زرار «إنشاء / كلمة سر الدخول» في القائمة');
         }
       }
       bg.remove(); toast('اتحفظ ✅'); viewAdmin();
