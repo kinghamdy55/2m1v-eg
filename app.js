@@ -279,6 +279,67 @@ async function dbSave(kind, row) {
   return data;
 }
 
+
+/* حذف نهائي من الأدمن: منتج/محل/تيم ليدر/مسوقة/أوردر.
+   الحذف بيمسح اللي مربوط بيه (أوردرات المنتج/المحل) وحساب الدخول للمحل والتيم ليدر. */
+async function dbDeleteAccount(code) {
+  if (DEMO) { demo.users = demo.users.filter((u) => u.code.toUpperCase() !== code.toUpperCase()); return; }
+  return callEdge({ action: 'delete_account', code });
+}
+async function dbDelete(kind, row) {
+  if (DEMO) {
+    if (kind === 'order') {
+      const o = demo.orders.find((x) => x.id === row.id);
+      if (o && !['rejected', 'returned'].includes(o.status)) {
+        const pr = demo.products.find((x) => x.id === o.product_id);
+        if (pr) pr.stock += o.quantity;
+      }
+      demo.orders = demo.orders.filter((x) => x.id !== row.id);
+    } else if (kind === 'product') {
+      demo.orders = demo.orders.filter((x) => x.product_id !== row.id);
+      demo.products = demo.products.filter((x) => x.id !== row.id);
+    } else if (kind === 'shop') {
+      demo.orders = demo.orders.filter((x) => x.shop_id !== row.id);
+      demo.products = demo.products.filter((x) => x.shop_id !== row.id);
+      demo.shops = demo.shops.filter((x) => x.id !== row.id);
+      await dbDeleteAccount(row.code);
+    } else if (kind === 'teamLeader') {
+      demo.marketers.forEach((m) => { if (m.team_leader_id === row.id) m.team_leader_id = null; });
+      demo.orders.forEach((o) => { if (o.team_leader_id === row.id) o.team_leader_id = null; });
+      demo.teamLeaders = demo.teamLeaders.filter((x) => x.id !== row.id);
+      await dbDeleteAccount(row.code);
+    } else if (kind === 'marketer') {
+      demo.orders.forEach((o) => { if (o.marketer_id === row.id) o.marketer_id = null; });
+      demo.marketers = demo.marketers.filter((x) => x.id !== row.id);
+    }
+    return;
+  }
+  const del = async (table, col, val) => {
+    const { error } = await sb.from(table).delete().eq(col, val);
+    if (error) throw new Error(error.message);
+  };
+  if (kind === 'order') {
+    if (!['rejected', 'returned'].includes(row.status)) {
+      const { data: pr } = await sb.from('products').select('stock').eq('id', row.product_id).maybeSingle();
+      if (pr) await sb.from('products').update({ stock: pr.stock + row.quantity }).eq('id', row.product_id);
+    }
+    await del('orders', 'id', row.id);
+  } else if (kind === 'product') {
+    await del('orders', 'product_id', row.id);
+    await del('products', 'id', row.id);
+  } else if (kind === 'shop') {
+    await del('orders', 'shop_id', row.id);
+    await del('products', 'shop_id', row.id);
+    await dbDeleteAccount(row.code).catch(() => {});
+    await del('shops', 'id', row.id);
+  } else if (kind === 'teamLeader') {
+    await dbDeleteAccount(row.code).catch(() => {});
+    await del('team_leaders', 'id', row.id);
+  } else if (kind === 'marketer') {
+    await del('marketers', 'id', row.id);
+  }
+}
+
 async function dbSetOrderStatus(orderId, status) {
   if (DEMO) {
     const o = demo.orders.find((x) => x.id === orderId);
@@ -670,7 +731,8 @@ async function viewAdmin() {
         <td>${esc(catLabel(p.category, p.subcategory))}</td>
         <td>${money(p.wholesale_price)}</td><td>${money(p.sale_price)}</td><td>${money(p.profit)}</td>
         <td>${p.stock}</td><td>${p.active ? '<span class="badge ok">مفعّل</span>' : '<span class="badge bad">موقوف</span>'}</td>
-        <td><button class="btn small ghost" data-edit-product="${p.id}">تعديل</button></td></tr>`).join('')
+        <td><div class="row-actions"><button class="btn small ghost" data-edit-product="${p.id}">تعديل</button>
+          <button class="btn small danger" data-delete="product:${p.id}">حذف</button></div></td></tr>`).join('')
         || '<tr><td colspan="9" class="empty">مفيش منتجات لسه</td></tr>'}</tbody></table></div></div>`;
   } else if (adminTab === 'shops') {
     body = `<div class="panel"><button class="btn small" id="addShop">+ محل جديد</button>
@@ -685,6 +747,7 @@ async function viewAdmin() {
           <button class="btn small ghost" data-edit-shop="${s.id}">تعديل</button>
           <button class="btn small ghost" data-reset-pw="${esc(s.code)}">كلمة سر جديدة</button>
           <button class="btn small ghost" data-export-shop="${s.id}">كشف CSV</button>
+          <button class="btn small danger" data-delete="shop:${s.id}">حذف</button>
         </div></td></tr>`).join('') || '<tr><td colspan="7" class="empty">مفيش محلات لسه</td></tr>'}
       </tbody></table></div></div>`;
   } else if (adminTab === 'teamLeaders') {
@@ -698,6 +761,7 @@ async function viewAdmin() {
         <td><div class="row-actions">
           <button class="btn small ghost" data-edit-tl="${t.id}">تعديل</button>
           <button class="btn small ghost" data-reset-pw="${esc(t.code)}">كلمة سر جديدة</button>
+          <button class="btn small danger" data-delete="teamLeader:${t.id}">حذف</button>
         </div></td></tr>`).join('') || '<tr><td colspan="6" class="empty">مفيش تيم ليدرز لسه</td></tr>'}
       </tbody></table></div></div>`;
   } else if (adminTab === 'marketers') {
@@ -709,7 +773,8 @@ async function viewAdmin() {
         <td>${d.orders.filter((o) => o.marketer_id === m.id).length}</td>
         <td>${d.orders.filter((o) => o.marketer_id === m.id && o.status === 'delivered').length}</td>
         <td>${m.active ? '<span class="badge ok">مفعّلة</span>' : '<span class="badge bad">موقوفة</span>'}</td>
-        <td><button class="btn small ghost" data-edit-marketer="${m.id}">تعديل</button></td></tr>`).join('')
+        <td><div class="row-actions"><button class="btn small ghost" data-edit-marketer="${m.id}">تعديل</button>
+          <button class="btn small danger" data-delete="marketer:${m.id}">حذف</button></div></td></tr>`).join('')
         || '<tr><td colspan="7" class="empty">مفيش بنات مسوقات لسه</td></tr>'}
       </tbody></table></div></div>`;
   }
@@ -728,7 +793,7 @@ function ordersTable(orders, withStatusSelect) {
   if (!orders.length) return '<div class="empty">مفيش أوردرات</div>';
   return `<div class="table-wrap"><table><thead><tr>
     <th>رقم الأوردر</th><th>المنتج / المحل</th><th>المسوقة / التيم ليدر</th>
-    <th>العميل والشحن</th><th>كمية / إجمالي / ربح</th><th>التاريخ</th><th>الحالة</th></tr></thead>
+    <th>العميل والشحن</th><th>كمية / إجمالي / ربح</th><th>التاريخ</th><th>الحالة</th>${withStatusSelect ? '<th></th>' : ''}</tr></thead>
     <tbody>${orders.map((o) => `<tr>
       <td><b>${esc(o.order_number)}</b></td>
       <td>${esc(o.product_name || '')}<br><span class="muted small">${esc(o.shop_name || '')} (${esc(o.shop_code || '')})</span></td>
@@ -743,6 +808,7 @@ function ordersTable(orders, withStatusSelect) {
             ${Object.entries(STATUS).map(([k, v]) =>
               `<option value="${k}" ${o.status === k ? 'selected' : ''}>${v[0]}</option>`).join('')}
           </select>` : statusBadge(o.status)}</td>
+      ${withStatusSelect ? `<td><button class="btn small danger" data-delete="order:${o.id}">حذف</button></td>` : ''}
     </tr>`).join('')}</tbody></table></div>`;
 }
 
@@ -801,6 +867,52 @@ function bindAdminActions() {
     b.onclick = () => marketerModal(d.marketers.find((m) => m.id === b.dataset.editMarketer)));
   app().querySelectorAll('[data-edit-product]').forEach((b) =>
     b.onclick = () => productModal(d.products.find((p) => p.id === b.dataset.editProduct)));
+  app().querySelectorAll('[data-delete]').forEach((b) =>
+    b.onclick = () => deleteConfirm(b.dataset.delete));
+}
+
+function deleteConfirm(spec) {
+  const d = adminData;
+  const [kind, id] = spec.split(/:(.+)/).filter(Boolean);
+  const rows = { product: d.products, shop: d.shops, teamLeader: d.teamLeaders,
+    marketer: d.marketers, order: d.orders }[kind];
+  const row = rows.find((x) => x.id === id);
+  if (!row) return;
+  const names = { product: 'المنتج', shop: 'المحل', teamLeader: 'التيم ليدر',
+    marketer: 'البنت المسوقة', order: 'الأوردر' };
+  const label = kind === 'order' ? row.order_number : row.name;
+  let warn = '';
+  if (kind === 'product') {
+    const n = d.orders.filter((o) => o.product_id === id).length;
+    warn = n ? `وهيتمسح معاه ${n} أوردر مربوط بيه.` : '';
+  } else if (kind === 'shop') {
+    const np = d.products.filter((p) => p.shop_id === id).length;
+    const no = d.orders.filter((o) => o.shop_id === id).length;
+    warn = `وهيتمسح معاه ${np} منتج و${no} أوردر وحساب دخول المحل.`;
+  } else if (kind === 'teamLeader') {
+    const n = d.marketers.filter((m) => m.team_leader_id === id).length;
+    warn = `حساب دخولها هيتمسح، و${n} بنت في فريقها هيبقوا من غير تيم ليدر (مش هيتمسحوا).`;
+  } else if (kind === 'marketer') {
+    warn = 'أوردراتها القديمة هتفضل موجودة من غير اسمها.';
+  } else if (kind === 'order') {
+    warn = 'الكمية هترجع للمخزون لو الأوردر مش مرفوض/مرتجع.';
+  }
+  const bg = modal(`<h3>حذف ${names[kind]} نهائيًا؟</h3>
+    <p>هتمسح <b>${esc(label)}</b> نهائيًا ومش هينفع يرجع. ${warn}</p>
+    <div id="delMsg"></div>
+    <div class="row-actions" style="margin-top:1rem">
+      <button class="btn danger" id="delYes" type="button">أيوه، احذف نهائي</button>
+      <button class="btn ghost" type="button" data-close>إلغاء</button></div>`);
+  bg.querySelector('[data-close]').onclick = () => bg.remove();
+  bg.querySelector('#delYes').onclick = async () => {
+    const btn = bg.querySelector('#delYes');
+    btn.disabled = true; btn.textContent = 'جاري الحذف…';
+    try { await dbDelete(kind, row); bg.remove(); toast('اتحذف نهائيًا ✅'); viewAdmin(); }
+    catch (err) {
+      btn.disabled = false; btn.textContent = 'أيوه، احذف نهائي';
+      bg.querySelector('#delMsg').innerHTML = `<div class="error">${esc(err.message)}</div>`;
+    }
+  };
 }
 
 function resetPasswordModal(code) {
