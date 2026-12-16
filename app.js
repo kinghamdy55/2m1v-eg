@@ -163,15 +163,24 @@ async function dbPlaceOrder(o) {
       unit_profit: p.profit, total: p.sale_price * o.quantity, status: 'new',
       customer_name: o.customer_name, customer_phone: o.customer_phone,
       governorate: o.governorate, address: o.address, notes: o.notes,
+      deposit_image: o.deposit_file ? URL.createObjectURL(o.deposit_file) : null,
       created_at: new Date().toISOString() };
     demo.orders.unshift(order);
     return order.order_number;
+  }
+  let depositPath = null;
+  if (o.deposit_file) {
+    const ext = (o.deposit_file.name.split('.').pop() || 'jpg').toLowerCase();
+    depositPath = `deposits/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`;
+    const up = await sb.storage.from('deposit-screenshots')
+      .upload(depositPath, o.deposit_file, { contentType: o.deposit_file.type });
+    if (up.error) throw new Error('فشل رفع صورة الديبوزت: ' + up.error.message);
   }
   const { data, error } = await sb.rpc('place_order', {
     p_product_id: o.product_id, p_quantity: o.quantity,
     p_customer_name: o.customer_name, p_customer_phone: o.customer_phone,
     p_governorate: o.governorate, p_address: o.address, p_notes: o.notes,
-    p_marketer_code_or_name: o.marketer,
+    p_marketer_code_or_name: o.marketer, p_deposit_image: depositPath,
   });
   if (error) throw new Error(error.message);
   return data;
@@ -546,10 +555,20 @@ async function viewOrder(id) {
           <div><label>الكمية *</label><input name="quantity" type="number" value="1" min="1" max="${p.stock}" required></div>
           <div><label>كود أو اسم المسوقة *</label><input name="marketer" required placeholder="مثال: M001"></div>
         </div>
+        <label>صورة الديبوزت — اسكرين شوت التحويل 📷 *</label>
+        <input name="deposit" type="file" accept="image/*" required>
+        <div id="depPrev"></div>
+        <small class="muted">ارفعي اسكرين شوت تحويل الديبوزت، الأوردر مش هيتسجل من غيرها.</small>
         <div id="orderMsg"></div>
         <button class="btn" style="width:100%;margin-top:1rem" type="submit">تأكيد الأوردر</button>
       </form>
     </div>`;
+  const depInput = $('#orderForm').deposit;
+  depInput.onchange = () => {
+    const file = depInput.files[0];
+    $('#depPrev').innerHTML = file
+      ? `<img src="${URL.createObjectURL(file)}" style="width:120px;height:120px;object-fit:cover;border-radius:10px;margin:.5rem 0">` : '';
+  };
   $('#orderForm').onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
@@ -561,6 +580,7 @@ async function viewOrder(id) {
         customer_name: f.get('customer_name'), customer_phone: f.get('customer_phone'),
         governorate: f.get('governorate'), address: f.get('address'),
         notes: f.get('notes'), marketer: f.get('marketer'),
+        deposit_file: f.get('deposit') && f.get('deposit').size ? f.get('deposit') : null,
       });
       app().innerHTML = `<div class="panel" style="max-width:560px;margin:auto;text-align:center">
         <h2>تم تسجيل الأوردر بنجاح ✅</h2>
@@ -795,7 +815,9 @@ function ordersTable(orders, withStatusSelect) {
     <th>رقم الأوردر</th><th>المنتج / المحل</th><th>المسوقة / التيم ليدر</th>
     <th>العميل والشحن</th><th>كمية / إجمالي / ربح</th><th>التاريخ</th><th>الحالة</th>${withStatusSelect ? '<th></th>' : ''}</tr></thead>
     <tbody>${orders.map((o) => `<tr>
-      <td><b>${esc(o.order_number)}</b></td>
+      <td><b>${esc(o.order_number)}</b><br>${o.deposit_image
+        ? `<button class="btn small ghost" data-deposit="${esc(o.deposit_image)}">صورة الديبوزت 📷</button>`
+        : '<span class="muted small">من غير ديبوزت</span>'}</td>
       <td>${esc(o.product_name || '')}<br><span class="muted small">${esc(o.shop_name || '')} (${esc(o.shop_code || '')})</span></td>
       <td>${esc(o.marketer_name || '—')} <span class="muted small">(${esc(o.marketer_code || '')})</span><br>
           <span class="muted small">${esc(o.team_leader_name || '')}</span></td>
@@ -869,6 +891,16 @@ function bindAdminActions() {
     b.onclick = () => productModal(d.products.find((p) => p.id === b.dataset.editProduct)));
   app().querySelectorAll('[data-delete]').forEach((b) =>
     b.onclick = () => deleteConfirm(b.dataset.delete));
+  app().querySelectorAll('[data-deposit]').forEach((b) => b.onclick = async () => {
+    const path = b.dataset.deposit;
+    if (DEMO || path.startsWith('blob:')) { window.open(path, '_blank'); return; }
+    b.disabled = true;
+    const { data, error } = await sb.storage.from('deposit-screenshots')
+      .createSignedUrl(path, 3600);
+    b.disabled = false;
+    if (error || !data) { toast('مش قادر أفتح صورة الديبوزت: ' + (error?.message || '')); return; }
+    window.open(data.signedUrl, '_blank');
+  });
 }
 
 function deleteConfirm(spec) {
