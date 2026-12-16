@@ -4,7 +4,7 @@
 
 const CFG = window.TWOM1V_CONFIG || {};
 const DEMO = !(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY);
-const sb = DEMO ? null : window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
+const sb = DEMO ? null : (window.supabase ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY) : null);
 
 const CATS = {
   clothes: { label: 'ملابس', subs: { women: 'حريمي', kids: 'أطفالي', men: 'رجالي' } },
@@ -58,16 +58,19 @@ const money = (v) => `${Number(v || 0).toLocaleString('ar-EG')} جنيه`;
 const fmtDate = (v) => new Date(v).toLocaleString('ar-EG',
   { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const isToday = (v) => new Date(v).toDateString() === new Date().toDateString();
-const statusBadge = (s) => `<span class="badge ${(STATUS[s] || [])[1] || 'muted'}">${(STATUS[s] || [s])[0]}</span>`;
+const statusBadge = (s) => `<span class="badge ${(STATUS[s] || [])[1] || 'muted'}">${esc((STATUS[s] || [s])[0])}</span>`;
 const catLabel = (c, s) => CATS[c] ? CATS[c].label + (s && CATS[c].subs[s] ? ' — ' + CATS[c].subs[s] : '') : c;
 const lowStockThreshold = () => Math.max(0, Number(localStorage.getItem('2m1v-low-stock') ?? 5) || 0);
-const isLowStock = (p) => p.active !== false && Number(p.stock) > 0 && Number(p.stock) <= lowStockThreshold();
-const lowBadge = (p) => isLowStock(p) ? `<span class="badge warn">⚠️ قرب يخلص — باقي ${p.stock}</span>` : '';
+const isLowStock = (p) => p.active !== false && Number(p.stock) <= lowStockThreshold();
+const lowBadge = (p) => isLowStock(p) ? `<span class="badge warn">${Number(p.stock) <= 0 ? '⚠️ خلصان' : `⚠️ قرب يخلص — باقي ${esc(p.stock)}`}</span>` : '';
 const localDateKey = (v) => { const d = new Date(v); return d.getFullYear() + '-' +
   String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 /* سلة الشراء */
-const getCart = () => { try { return JSON.parse(localStorage.getItem('2m1v-cart') || '[]'); } catch (e) { return []; } };
-const setCart = (c) => { localStorage.setItem('2m1v-cart', JSON.stringify(c)); renderTopActions(); };
+const getCart = () => { try { const raw = JSON.parse(localStorage.getItem('2m1v-cart') || '[]');
+  if (!Array.isArray(raw)) return []; const m = new Map();
+  raw.forEach((i) => { const q = Math.trunc(Number(i?.qty)); if (i?.id && q >= 1) m.set(String(i.id), { id: i.id, qty: (m.get(String(i.id))?.qty || 0) + q }); });
+  return [...m.values()]; } catch (e) { return []; } };
+const setCart = (c) => { try { localStorage.setItem('2m1v-cart', JSON.stringify(c)); } catch (e) {} renderTopActions(); };
 const cartCount = () => getCart().reduce((n, i) => n + Number(i.qty || 0), 0);
 function addToCart(id, qty) {
   const c = getCart(); const it = c.find((i) => String(i.id) === String(id));
@@ -76,7 +79,7 @@ function addToCart(id, qty) {
 }
 
 /* منتجات مرافقة (طقم): نفس كود المنتج في آخر الاسم (— Et005) ونفس المحل */
-const productCode = (p) => { const m = String(p?.name || '').match(/—\s*([A-Za-z]+\d+)\s*$/); return m ? m[1].toUpperCase() : ''; };
+const productCode = (p) => { const m = String(p?.name || '').match(/[—-]\s*([A-Za-z]+\d+)\s*$/); return m ? m[1].toUpperCase() : ''; };
 function companionsOf(all, p) {
   const code = productCode(p); if (!code) return [];
   return all.filter((x) => String(x.id) !== String(p.id) && productCode(x) === code &&
@@ -121,7 +124,7 @@ function thumb(p, cls) {
 /* زخرفة 2M1V الخاصة: لمعة/نجمة ذهبية صغيرة */
 const spark = (cls) => `<svg class="spark ${cls}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0c.9 6.8 5.2 11.1 12 12-6.8.9-11.1 5.2-12 12-.9-6.8-5.2-11.1-12-12C6.8 11.1 11.1 6.8 12 0z"/></svg>`;
 function marquee() {
-  const items = ['جودة مضمونة', 'توصيل لكل المحافظات', 'منتجات مختارة بعناية',
+  const items = ['جودة مضمونة', 'توصيل لمحافظات كتير', 'منتجات مختارة بعناية',
     'ملابس وجزم وشنط', 'تأكيد الأوردر قبل الشحن'];
   const group = `<div class="marquee-group">${items.map((t) =>
     `<span>${t}</span><span class="star">✦</span>`).join('')}</div>`;
@@ -232,6 +235,11 @@ async function dbPublicProducts() {
   return data;
 }
 
+const depositExt = (f) => { const e = (f.name.split('.').pop() || '').toLowerCase();
+  return ['jpg','jpeg','png','webp','gif'].includes(e) ? e : 'jpg'; };
+function checkDepositFile(f) { if (!f) return;
+  if (!/^image\//.test(f.type || '')) throw new Error('صورة الديبوزت لازم تكون صورة');
+  if (f.size > 10 * 1024 * 1024) throw new Error('صورة الديبوزت أكبر من 10 ميجا — صغّرها وحاول تاني'); }
 async function dbPlaceOrder(o) {
   if (DEMO) {
     const p = demo.products.find((x) => x.id === o.product_id && x.active);
@@ -267,7 +275,7 @@ async function dbPlaceOrder(o) {
   }
   let depositPath = null;
   if (o.deposit_file) {
-    const ext = (o.deposit_file.name.split('.').pop() || 'jpg').toLowerCase();
+    checkDepositFile(o.deposit_file); const ext = depositExt(o.deposit_file);
     depositPath = `deposits/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`;
     const up = await sb.storage.from('deposit-screenshots')
       .upload(depositPath, o.deposit_file, { contentType: o.deposit_file.type });
@@ -300,7 +308,7 @@ async function dbPlaceCartOrder(items, o) {
   }
   let depositPath = null;
   if (o.deposit_file) {
-    const ext = (o.deposit_file.name.split('.').pop() || 'jpg').toLowerCase();
+    checkDepositFile(o.deposit_file); const ext = depositExt(o.deposit_file);
     depositPath = `deposits/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`;
     const up = await sb.storage.from('deposit-screenshots')
       .upload(depositPath, o.deposit_file, { contentType: o.deposit_file.type });
@@ -311,22 +319,8 @@ async function dbPlaceCartOrder(items, o) {
     p_governorate: o.governorate, p_address: o.address, p_notes: o.notes,
     p_marketer_code_or_name: o.marketer, p_deposit_image: depositPath,
   });
-  if (!error) return data;
-  /* لو SQL السلة لسه ما اتشغلش: نسجل كل منتج بأوردر منفصل بنفس البيانات */
-  if (!/place_cart_order|order_group|schema cache|Could not find/i.test(error.message))
-    throw new Error(error.message);
-  const nums = [];
-  for (const it of items) {
-    const { data: n, error: e2 } = await sb.rpc('place_order', {
-      p_product_id: it.product_id, p_quantity: it.quantity,
-      p_customer_name: o.customer_name, p_customer_phone: o.customer_phone,
-      p_governorate: o.governorate, p_address: o.address, p_notes: o.notes,
-      p_marketer_code_or_name: o.marketer, p_deposit_image: depositPath,
-    });
-    if (e2) throw new Error(e2.message + (nums.length ? ` (اتسجل قبلها: ${nums.join(' + ')})` : ''));
-    nums.push(n);
-  }
-  return nums.join(' + ');
+  if (error) throw new Error(error.message);
+  return data;
 }
 
 async function dbAuditLog(orderId) {
@@ -481,10 +475,7 @@ async function dbDelete(kind, row) {
     if (error) throw new Error(error.message);
   };
   if (kind === 'order') {
-    if (!['rejected', 'returned'].includes(row.status)) {
-      const { data: pr } = await sb.from('products').select('stock').eq('id', row.product_id).maybeSingle();
-      if (pr) await sb.from('products').update({ stock: pr.stock + row.quantity }).eq('id', row.product_id);
-    }
+    // استرجاع المخزون بيحصل بتريجر order_stock_on_delete في الداتابيز (audit-fix-2026-12-16)
     await del('orders', 'id', row.id);
   } else if (kind === 'product') {
     await del('orders', 'product_id', row.id);
@@ -656,9 +647,11 @@ function filterToolbar(showCat) {
       <option value="priceDesc" ${shopFilter.sort === 'priceDesc' ? 'selected' : ''}>السعر: من الأعلى</option>
     </select></div>`;
 }
+const normSearch = (v) => String(v || '').toLowerCase().replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي').trim();
 function applyFilter(products) {
+  const q = normSearch(shopFilter.q);
   let list = products.filter((p) =>
-    (!shopFilter.q || p.name.includes(shopFilter.q.trim())) &&
+    (!q || normSearch(p.name).includes(q) || normSearch(p.description).includes(q)) &&
     (!shopFilter.cat || p.category === shopFilter.cat) &&
     (!shopFilter.sub || p.subcategory === shopFilter.sub));
   if (shopFilter.sort === 'priceAsc') list = [...list].sort((a, b) => a.sale_price - b.sale_price);
@@ -730,7 +723,7 @@ async function viewCategory(cat, sub) {
     </div>` : ''}
     ${filterToolbar(false)}
     <div id="catGrid"></div>`;
-  shopFilter.cat = '';
+  shopFilter.cat = ''; shopFilter.q = ''; shopFilter.sub = sub || '';
   bindFilter(list, 'catGrid');
 }
 
@@ -745,7 +738,7 @@ async function viewProduct(id) {
         <span class="small muted">${esc(catLabel(p.category, p.subcategory))}</span>
         <h2>${esc(p.name)}</h2>
         <div class="price">${money(p.sale_price)}</div>
-        <p>${esc(p.description || '')}</p>
+        <p style="white-space:pre-line">${esc(p.description || '')}</p>
         <span class="badge ${p.available ? 'ok' : 'bad'}">${p.available ? 'متاح للطلب' : 'نفد من المخزون'}</span>
         <div class="trust-card">
           <b>تأكيد قبل الشحن</b> — هنكلم العميل للتأكيد قبل الشحن،
@@ -773,7 +766,7 @@ async function viewOrder(id) {
         </p>
       <form id="orderForm">
         <label>اسم العميل *</label><input name="customer_name" required minlength="2">
-        <label>رقم الموبايل *</label><input name="customer_phone" required inputmode="tel" minlength="8" placeholder="01xxxxxxxxx">
+        <label>رقم الموبايل *</label><input name="customer_phone" required inputmode="tel" pattern="01[0-9]{9}" title="رقم موبايل مصري 11 رقم يبدأ بـ01" placeholder="01xxxxxxxxx">
         <label>المحافظة *</label>
         <select name="governorate" required><option value="">اختار المحافظة</option>
           ${GOVS.map((g) => `<option>${g}</option>`).join('')}</select>
@@ -825,6 +818,9 @@ async function viewOrder(id) {
     btn.disabled = true; btn.textContent = 'جاري التسجيل…';
     try {
       const chosen = chosenComps();
+      const qtyWanted = Number(f.get('quantity'));
+      const short = [p, ...chosen].find((x) => x.stock < qtyWanted);
+      if (short) throw new Error(`المخزون مش كافي: ${short.name} باقي ${short.stock} بس`);
       const common = {
         customer_name: f.get('customer_name'), customer_phone: f.get('customer_phone'),
         governorate: f.get('governorate'), address: f.get('address'),
@@ -878,7 +874,7 @@ async function viewCart() {
       <div id="cartShipSummary" class="trust-card">اختار المحافظة عشان يظهر الشحن والإجمالي النهائي.</div>
       <form id="cartForm">
         <label>اسم العميل *</label><input name="customer_name" required minlength="2">
-        <label>رقم الموبايل *</label><input name="customer_phone" required inputmode="tel" minlength="8" placeholder="01xxxxxxxxx">
+        <label>رقم الموبايل *</label><input name="customer_phone" required inputmode="tel" pattern="01[0-9]{9}" title="رقم موبايل مصري 11 رقم يبدأ بـ01" placeholder="01xxxxxxxxx">
         <label>المحافظة *</label>
         <select name="governorate" required><option value="">اختار المحافظة</option>
           ${GOVS.map((g) => `<option ${g === cartGov ? 'selected' : ''}>${g}</option>`).join('')}</select>
@@ -894,13 +890,20 @@ async function viewCart() {
         <button class="btn" style="width:100%;margin-top:1rem" type="submit">تأكيد أوردر السلة</button>
       </form></div>`
     : '<div class="empty">السلة فاضية — <a href="#/">تصفحي المنتجات</a> وضيفي اللي يعجبك 🛒</div>'}`;
+  const keepForm = () => { const f = $('#cartForm'); if (!f) return null;
+    const v = {}; ['customer_name','customer_phone','governorate','address','notes','marketer'].forEach((n) => v[n] = f[n].value); return v; };
+  const rerenderCart = async (saved) => { await viewCart(); const f = $('#cartForm');
+    if (f && saved) { Object.entries(saved).forEach(([n, v]) => { if (f[n]) f[n].value = v; });
+      if (f.governorate.value) f.governorate.onchange && f.governorate.onchange(); } };
   app().querySelectorAll('[data-cart-qty]').forEach((inp) => inp.onchange = () => {
+    const saved = keepForm();
     const c = getCart(); const it = c.find((i) => String(i.id) === inp.dataset.cartQty);
-    if (it) it.qty = Math.max(1, Number(inp.value) || 1);
-    setCart(c); viewCart();
+    if (it) it.qty = Math.max(1, Math.trunc(Number(inp.value) || 1));
+    setCart(c); rerenderCart(saved);
   });
   app().querySelectorAll('[data-cart-del]').forEach((b) => b.onclick = () => {
-    setCart(getCart().filter((i) => String(i.id) !== b.dataset.cartDel)); viewCart();
+    const saved = keepForm();
+    setCart(getCart().filter((i) => String(i.id) !== b.dataset.cartDel)); rerenderCart(saved);
   });
   const form = $('#cartForm'); if (!form) return;
   const updCartShip = () => {
@@ -933,8 +936,10 @@ async function viewCart() {
     const btn = e.target.querySelector('button[type=submit]');
     btn.disabled = true; btn.textContent = 'جاري التسجيل…';
     try {
-      const items = rows.filter((r) => r.p.stock > 0).map((r) => ({
-        product_id: r.p.id, quantity: Math.min(r.qty, r.p.stock) }));
+      const capped = rows.filter((r) => r.qty > r.p.stock);
+      if (capped.length) throw new Error('راجع الكميات الأول: ' +
+        capped.map((r) => `${r.p.name} باقي ${r.p.stock} بس`).join('، '));
+      const items = rows.map((r) => ({ product_id: r.p.id, quantity: r.qty }));
       if (!items.length) throw new Error('كل منتجات السلة نفدت من المخزون');
       const num = await dbPlaceCartOrder(items, {
         customer_name: f.get('customer_name'), customer_phone: f.get('customer_phone'),
@@ -1044,6 +1049,7 @@ function renderTopActions() {
 
 /* ================= داشبورد الأدمن ================= */
 let adminTab = 'overview';
+let ordStatusFilter = '', ordShopFilter = '';
 let adminData = null;
 
 function modal(html) {
@@ -1091,25 +1097,25 @@ async function viewAdmin() {
       <div class="stat"><b>${money(profitExpected)}</b><span>ربح متوقع (غير المرفوض/المرتجع)</span></div>
       <div class="stat"><b>${d.products.filter((p) => p.active && p.stock > 0).length}</b><span>منتج متاح</span></div>
     </div>
-    ${low.length ? `<div class="panel"><h3>⚠️ تنبيه مخزون — منتجات قربت تخلص (${low.length})</h3>
+    ${`<div class="panel"><h3>⚠️ تنبيه مخزون — منتجات قربت تخلص أو خلصت (${low.length})</h3>
       ${low.map((p) => `<p><b>${esc(p.name)}</b> — ${esc(p.shop_name || '')} — باقي <b>${p.stock}</b> بس</p>`).join('')}
       <label>حد التنبيه (أقل من أو يساوي) <input id="lowThr" type="number" min="0" value="${lowStockThreshold()}" style="max-width:90px"></label>
-      <button class="btn small ghost" id="lowThrSave" type="button">حفظ الحد</button></div>` : ''}
+      <button class="btn small ghost" id="lowThrSave" type="button">حفظ الحد</button></div>`}
     <div class="panel"><h3>أحدث الأوردرات</h3>${ordersTable(d.orders.slice(0, 8), true)}</div>`;
   } else if (adminTab === 'orders') {
     body = `<div class="panel">
       <div class="row-actions" style="margin-bottom:1rem">
         <select id="ordFilter" style="max-width:220px">
           <option value="">كل الحالات</option>
-          ${Object.entries(STATUS).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}
+          ${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${ordStatusFilter === k ? 'selected' : ''}>${v[0]}</option>`).join('')}
         </select>
         <select id="ordShop" style="max-width:260px">
           <option value="">كل المحلات</option>
-          ${d.shops.map((s) => `<option value="${s.id}">${esc(s.name)} (${esc(s.code)})</option>`).join('')}
+          ${d.shops.map((s) => `<option value="${s.id}" ${ordShopFilter === s.id ? 'selected' : ''}>${esc(s.name)} (${esc(s.code)})</option>`).join('')}
         </select>
         <button class="btn small ghost" id="exportCsv">تصدير كشف CSV للمحل المختار</button>
       </div>
-      <div id="ordersWrap">${ordersTable(d.orders, true)}</div></div>`;
+      <div id="ordersWrap">${ordersTable(d.orders.filter((o) => (!ordStatusFilter || o.status === ordStatusFilter) && (!ordShopFilter || o.shop_id === ordShopFilter)), true)}</div></div>`;
   } else if (adminTab === 'report') {
     body = dailyReportHtml(d);
   } else if (adminTab === 'audit') {
@@ -1218,7 +1224,7 @@ function exportShopCsv(shopId) {
   const csv = '﻿' + [head, ...rows.map((o) => [o.order_number, o.created_at, o.product_name,
     o.quantity, o.unit_sale_price, o.unit_wholesale_price, o.unit_profit * o.quantity, o.total, o.shipping_fee || 0, orderGrand(o),
     o.customer_name, o.customer_phone, o.governorate, o.address, o.notes, (STATUS[o.status] || [o.status])[0]])]
-    .map((r) => r.map((c) => '"' + String(c ?? '').replace(/"/g, '""') + '"').join(',')).join('\n');
+    .map((r) => r.map((c) => '"' + (/^[=+\-@]/.test(String(c ?? '')) ? "'" : '') + String(c ?? '').replace(/"/g, '""') + '"').join(',')).join('\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   a.download = `2m1v-orders-${shop ? shop.code : 'shop'}.csv`;
@@ -1229,9 +1235,10 @@ function exportShopCsv(shopId) {
 let reportDate = localDateKey(new Date());
 function dailyReportHtml(d) {
   const rows = d.orders.filter((o) => localDateKey(o.created_at) === reportDate);
+  const moneyRows = rows.filter((o) => !['rejected', 'returned'].includes(o.status));
   const by = (key, label) => {
     const m = {};
-    rows.forEach((o) => { const k = o[key] || '—'; m[k] = m[k] || { n: 0, sales: 0, profit: 0, delivered: 0 };
+    moneyRows.forEach((o) => { const k = o[key] || '—'; m[k] = m[k] || { n: 0, sales: 0, profit: 0, delivered: 0 };
       m[k].n++; m[k].sales += Number(o.total); m[k].profit += o.unit_profit * o.quantity;
       if (o.status === 'delivered') m[k].delivered++; });
     return `<div class="panel"><h3>${label}</h3>${Object.keys(m).length
@@ -1250,9 +1257,9 @@ function dailyReportHtml(d) {
       <div class="stat"><b>${cnt('delivered')}</b><span>اتسلم</span></div>
       <div class="stat"><b>${cnt('shipped')}</b><span>اتشحن</span></div>
       <div class="stat"><b>${cnt('rejected')}</b><span>مرفوض</span></div>
-      <div class="stat"><b>${money(rows.reduce((s, o) => s + Number(o.total), 0))}</b><span>إجمالي المبيعات</span></div>
-      <div class="stat"><b>${money(rows.reduce((s, o) => s + Number(o.shipping_fee || 0), 0))}</b><span>إجمالي الشحن</span></div>
-      <div class="stat"><b>${money(rows.reduce((s, o) => s + o.unit_profit * o.quantity, 0))}</b><span>إجمالي الربح</span></div>
+      <div class="stat"><b>${money(moneyRows.reduce((s, o) => s + Number(o.total), 0))}</b><span>إجمالي المبيعات</span></div>
+      <div class="stat"><b>${money(moneyRows.reduce((s, o) => s + Number(o.shipping_fee || 0), 0))}</b><span>إجمالي الشحن</span></div>
+      <div class="stat"><b>${money(moneyRows.reduce((s, o) => s + o.unit_profit * o.quantity, 0))}</b><span>إجمالي الربح</span></div>
     </div>
     ${by('shop_name', 'حسب المحل')}${by('team_leader_name', 'حسب التيم ليدر')}${by('marketer_name', 'حسب المسوقة')}
     <div class="panel"><h3>أوردرات اليوم</h3>${ordersTable(rows, true)}</div>`;
@@ -1263,7 +1270,7 @@ function exportDailyCsv(d) {
   const csv = '\ufeff' + [head, ...rows.map((o) => [o.order_number, o.created_at, o.product_name, o.shop_name,
     o.marketer_name, o.team_leader_name, o.quantity, o.total, o.shipping_fee || 0, orderGrand(o), o.unit_profit * o.quantity,
     o.customer_name, o.customer_phone, o.governorate, (STATUS[o.status] || [o.status])[0]])]
-    .map((r) => r.map((c) => '"' + String(c ?? '').replace(/"/g, '""') + '"').join(',')).join('\n');
+    .map((r) => r.map((c) => '"' + (/^[=+\-@]/.test(String(c ?? '')) ? "'" : '') + String(c ?? '').replace(/"/g, '""') + '"').join(',')).join('\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   a.download = `2m1v-report-${reportDate}.csv`; a.click(); URL.revokeObjectURL(a.href);
@@ -1283,13 +1290,13 @@ function auditRowsHtml(rows) {
 }
 async function loadAudit(orderId, el) {
   try { el.innerHTML = auditRowsHtml(await dbAuditLog(orderId)); }
-  catch (e) { el.innerHTML = `<div class="error">سجل التغييرات لسه مش مفعّل في قاعدة البيانات — شغّل ملف SQL بتاع السلة والسجل الأول. (${esc(e.message)})</div>`; }
+  catch (e) { el.innerHTML = `<div class="error">مش قادر أحمّل سجل التغييرات: ${esc(e.message)}</div>`; }
 }
 
 function bindAdminActions() {
   const d = adminData;
   const repDate = $('#repDate');
-  if (repDate) repDate.onchange = () => { reportDate = repDate.value; viewAdmin(); };
+  if (repDate) repDate.onchange = () => { if (repDate.value) { reportDate = repDate.value; viewAdmin(); } };
   const repCsv = $('#repCsv'); if (repCsv) repCsv.onclick = () => exportDailyCsv(d);
   const lowSave = $('#lowThrSave');
   if (lowSave) lowSave.onclick = () => {
@@ -1316,7 +1323,8 @@ function bindAdminActions() {
       $('#ordersWrap').innerHTML = ordersTable(rows, true);
       bindAdminActions();
     };
-    filter.onchange = apply; shopSel.onchange = apply;
+    filter.onchange = () => { ordStatusFilter = filter.value; apply(); };
+    shopSel.onchange = () => { ordShopFilter = shopSel.value; apply(); };
     $('#exportCsv').onclick = () => {
       if (!shopSel.value) { toast('اختار محل الأول عشان تصدّر كشفه'); return; }
       exportShopCsv(shopSel.value);
@@ -1459,18 +1467,21 @@ function accountModal(kind, row) {
     const f = formObj(form);
     f.code = (f.code || '').trim();
     try {
-      const taken = [...adminData.shops, ...adminData.teamLeaders]
+      const taken = [...adminData.shops, ...adminData.teamLeaders, ...adminData.marketers]
         .some((x) => x.id !== row?.id && x.code.toUpperCase() === f.code.toUpperCase());
       if (taken) throw new Error('الكود ده مستخدم قبل كده لمحل أو تيم ليدر — اختار كود تاني');
       const shipRates = isShop ? Object.fromEntries(SHIP_ZONES.map(([k]) =>
         [k, Math.max(0, Number(f['ship_' + k]) || 0)])) : null;
       if (row) {
-        if (f.code !== row.code) await dbUpdateLoginCode(row.code, f.code);
         await dbSave(kind, { id: row.id, name: f.name, code: f.code,
           ...(isShop ? { phone: f.phone, shipping_rates: shipRates } : {}), active: f.active === 'true' });
+        if (f.code !== row.code) await dbUpdateLoginCode(row.code, f.code);
       } else {
-        const saved = await dbSave(kind, { name: f.name, code: f.code,
-          ...(isShop ? { phone: f.phone, shipping_rates: shipRates } : {}), active: true });
+        const saved = form.dataset.savedId
+          ? { id: form.dataset.savedId }
+          : await dbSave(kind, { name: f.name, code: f.code,
+              ...(isShop ? { phone: f.phone, shipping_rates: shipRates } : {}), active: true });
+        form.dataset.savedId = saved.id;
         try {
           await dbCreateAccount(isShop ? 'shop' : 'team_leader', f.code, f.password, f.name, saved.id);
         } catch (accErr) {
@@ -1508,6 +1519,10 @@ function marketerModal(row) {
     e.preventDefault();
     const f = formObj(e.target);
     try {
+      f.code = (f.code || '').trim();
+      const taken = [...d.shops, ...d.teamLeaders, ...d.marketers]
+        .some((x) => x.id !== row?.id && x.code.toUpperCase() === f.code.toUpperCase());
+      if (taken) throw new Error('الكود ده مستخدم قبل كده — اختار كود تاني');
       await dbSave('marketer', { ...(row ? { id: row.id } : {}), name: f.name, code: f.code,
         team_leader_id: f.team_leader_id || null,
         active: row ? f.active === 'true' : true });
@@ -1574,7 +1589,6 @@ function productModal(row) {
       let images = Array.isArray(row?.images) ? row.images : (row?.image_url ? [row.image_url] : []);
       const files = [...imgFile.files];
       if (files.length && !DEMO) {
-        images = [];
         for (let i = 0; i < files.length; i++) {
           bg.querySelector('#prMsg').innerHTML = `<div class="muted">جاري رفع الصور… ${i + 1} من ${files.length}</div>`;
           const file = files[i];
@@ -1716,7 +1730,7 @@ async function viewShop() {
     const id = b.dataset.saveProduct;
     try {
       await dbShopUpdateProduct(id,
-        Number(app().querySelector(`[data-stock="${id}"]`).value),
+        Math.max(0, Math.trunc(Number(app().querySelector(`[data-stock="${id}"]`).value) || 0)),
         app().querySelector(`[data-active="${id}"]`).value === 'true');
       toast('اتحفظ ✅'); viewShop();
     } catch (e) { toast(e.message); }
