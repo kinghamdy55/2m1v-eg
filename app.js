@@ -52,10 +52,11 @@ const shipLine = (o) => Number(o.shipping_fee || 0) > 0
   ? `<br><span class="muted small">شحن ${esc(o.governorate || '')}: ${money(o.shipping_fee)} — الإجمالي بالشحن: <b>${money(orderGrand(o))}</b></span>` : '';
 
 const $ = (s, el) => (el || document).querySelector(s);
-const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) =>
+const westernDigits = (v) => String(v ?? '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+const esc = (v) => westernDigits(v).replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const money = (v) => `${Number(v || 0).toLocaleString('ar-EG')} جنيه`;
-const fmtDate = (v) => new Date(v).toLocaleString('ar-EG',
+const money = (v) => `${Number(v || 0).toLocaleString('ar-EG-u-nu-latn')} جنيه`;
+const fmtDate = (v) => new Date(v).toLocaleString('ar-EG-u-nu-latn',
   { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const isToday = (v) => new Date(v).toDateString() === new Date().toDateString();
 const statusBadge = (s) => `<span class="badge ${(STATUS[s] || [])[1] || 'muted'}">${esc((STATUS[s] || [s])[0])}</span>`;
@@ -99,7 +100,7 @@ function companionBox(p, comps) {
     <b>🧩 ده جزء من طقم — ضيفي الباقي معاه في نفس القائمة:</b>
     ${comps.map((x) => `<div style="display:flex;gap:.5rem;align-items:center;justify-content:space-between;margin-top:.5rem">
       <span>${esc(x.name)} — <b>${money(x.sale_price)}</b></span>
-      <button class="btn small ghost" data-add-companion="${x.id}" data-base="${p.id}" type="button">ضيف معاه (+${Number(x.sale_price).toLocaleString('ar-EG')})</button></div>`).join('')}
+      <button class="btn small ghost" data-add-companion="${x.id}" data-base="${p.id}" type="button">ضيف معاه (+${Number(x.sale_price).toLocaleString('ar-EG-u-nu-latn')})</button></div>`).join('')}
     <button class="btn" data-add-bundle="${[p.id, ...comps.map((x) => x.id)].join(',')}" type="button" style="width:100%;margin-top:.7rem">🛒 ضيف الطقم كامل للسلة (${money(total)})</button>
     <small class="muted">الطقم بيتحسب في أوردر واحد والشحن مرة واحدة للمحل.</small></div>`;
 }
@@ -377,6 +378,7 @@ async function dbLogin(code, password) {
     .select('*').eq('id', data.user.id).maybeSingle();
   if (pErr || !profile) { await sb.auth.signOut(); throw new Error('الحساب ده مش مربوط بصلاحية — كلم الأدمن'); }
   DB.profile = profile;
+  trackActivity('login');
   return profile;
 }
 
@@ -391,9 +393,21 @@ async function dbRestoreSession() {
 }
 
 async function dbLogout() {
+  await trackActivity('logout');
   DB.profile = null;
   if (!DEMO) await sb.auth.signOut();
 }
+
+function visitorId() {
+  let v = localStorage.getItem('2m1v_visitor');
+  if (!v) { v = 'v' + Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem('2m1v_visitor', v); }
+  return v;
+}
+async function trackActivity(event) {
+  if (DEMO) return;
+  try { await sb.rpc('track_activity', { p_event: event, p_visitor: visitorId(), p_page: location.hash || '#/', p_ua: navigator.userAgent }); } catch (e) { /* ignore */ }
+}
+setInterval(() => trackActivity('heartbeat'), 60000);
 
 /* ---------- بيانات الأدمن ---------- */
 async function dbAdminData() {
@@ -1089,7 +1103,7 @@ async function viewAdmin() {
     .reduce((s, o) => s + o.unit_profit * o.quantity, 0);
 
   const tabs = [['overview', 'نظرة عامة'], ['orders', 'الأوردرات'], ['report', 'تقرير يومي'],
-    ['audit', 'سجل التغييرات'], ['products', 'المنتجات'],
+    ['audit', 'سجل التغييرات'], ['activity', 'النشاط والدخول'], ['products', 'المنتجات'],
     ['shops', 'المحلات'], ['teamLeaders', 'التيم ليدرز'], ['marketers', 'البنات المسوقات']];
   const low = d.products.filter(isLowStock);
 
@@ -1127,6 +1141,9 @@ async function viewAdmin() {
   } else if (adminTab === 'audit') {
     body = `<div class="panel"><h3>سجل التغييرات — مين غيّر حالة أوردر وامتى</h3>
       <div id="auditWrap"><div class="loading">جاري التحميل…</div></div></div>`;
+  } else if (adminTab === 'activity') {
+    body = `<div class="panel"><h3>النشاط والدخول — مين دخل الموقع وامتى</h3>
+      <div id="activityWrap"><div class="loading">جاري التحميل…</div></div></div>`;
   } else if (adminTab === 'products') {
     body = `<div class="panel"><button class="btn small" id="addProduct">+ منتج جديد</button>
       <div class="table-wrap"><table><thead><tr><th>المنتج</th><th>المحل</th><th>القسم</th>
@@ -1192,6 +1209,37 @@ async function viewAdmin() {
 
   app().querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { adminTab = b.dataset.tab; viewAdmin(); });
   bindAdminActions();
+  if (adminTab === 'activity') loadActivity();
+}
+
+async function loadActivity() {
+  const wrap = document.getElementById('activityWrap');
+  if (!wrap) return;
+  try {
+    const { data, error } = await sb.rpc('admin_activity');
+    if (error) throw new Error(error.message);
+    const st = data.stats || {};
+    const evName = { visit: 'زيارة', login: 'تسجيل دخول ✅', logout: 'تسجيل خروج' };
+    const roleName = { admin: 'أدمن', team_leader: 'تيم ليدر', shop: 'محل' };
+    wrap.innerHTML = `<div class="stats">
+      <div class="stat"><b>${st.online_now ?? 0}</b><span>موجود دلوقتي (آخر 3 دقايق)</span></div>
+      <div class="stat"><b>${st.visitors_today ?? 0}</b><span>زوار النهاردة</span></div>
+      <div class="stat"><b>${st.visits_today ?? 0}</b><span>زيارات النهاردة</span></div>
+      <div class="stat"><b>${st.logins_today ?? 0}</b><span>تسجيلات دخول النهاردة</span></div>
+      <div class="stat"><b>${st.visits_total ?? 0}</b><span>إجمالي الزيارات</span></div>
+    </div>
+    <h3>آخر ظهور للحسابات</h3>
+    <div class="table-wrap"><table><thead><tr><th>الحساب</th><th>الكود</th><th>النوع</th><th>آخر ظهور</th><th>مرات الدخول</th></tr></thead>
+    <tbody>${(data.last_seen || []).map((r) => `<tr><td><b>${esc(r.display_name || '—')}</b></td><td>${esc(r.code || '')}</td>
+      <td>${esc(roleName[r.role] || r.role || '')}</td><td class="small">${fmtDate(r.last_at)}</td><td>${r.logins}</td></tr>`).join('')
+      || '<tr><td colspan="5" class="empty">لسه مفيش حسابات دخلت بعد تفعيل التتبع</td></tr>'}</tbody></table></div>
+    <h3>آخر الأحداث</h3>
+    <div class="table-wrap"><table><thead><tr><th>الحدث</th><th>مين</th><th>الصفحة</th><th>امتى</th></tr></thead>
+    <tbody>${(data.events || []).map((e) => `<tr><td>${esc(evName[e.event_type] || e.event_type)}</td>
+      <td>${e.code ? `<b>${esc(e.display_name || e.code)}</b> (${esc(e.code)} — ${esc(roleName[e.role] || '')})` : 'زائر من غير حساب'}</td>
+      <td dir="ltr" class="small">${esc(e.page || '')}</td><td class="small">${fmtDate(e.created_at)}</td></tr>`).join('')
+      || '<tr><td colspan="4" class="empty">لسه مفيش أحداث</td></tr>'}</tbody></table></div>`;
+  } catch (e) { wrap.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
 }
 
 function ordersTable(orders, withStatusSelect) {
@@ -1254,7 +1302,7 @@ function dailyReportHtml(d) {
       : '<div class="empty">مفيش أوردرات في اليوم ده</div>'}</div>`;
   };
   const cnt = (st) => rows.filter((o) => o.status === st).length;
-  const dayName = new Date(reportDate + 'T12:00:00').toLocaleDateString('ar-EG', { weekday: 'long' });
+  const dayName = new Date(reportDate + 'T12:00:00').toLocaleDateString('ar-EG-u-nu-latn', { weekday: 'long' });
   return `<div class="panel"><h3>تقرير يومي — ${dayName} ${reportDate}</h3>
     <div class="row-actions"><input type="date" id="repDate" value="${reportDate}" style="max-width:200px">
     <button class="btn small ghost" id="repCsv" type="button">تصدير CSV / Excel</button></div></div>
@@ -1751,6 +1799,7 @@ async function route() {
   try {
     await dbRestoreSession();
     renderTopActions();
+    trackActivity('visit');
     if (parts[0] === '' ) await viewHome();
     else if (parts[0] === 'category') await viewCategory(parts[1], parts[2]);
     else if (parts[0] === 'product') await viewProduct(parts[1]);
