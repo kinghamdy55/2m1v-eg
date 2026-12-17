@@ -63,6 +63,9 @@ const statusBadge = (s) => `<span class="badge ${(STATUS[s] || [])[1] || 'muted'
 const catLabel = (c, s) => CATS[c] ? CATS[c].label + (s && CATS[c].subs[s] ? ' — ' + CATS[c].subs[s] : '') : c;
 const lowStockThreshold = () => Math.max(0, Number(localStorage.getItem('2m1v-low-stock') ?? 5) || 0);
 const isLowStock = (p) => p.active !== false && Number(p.stock) <= lowStockThreshold();
+const staleDays = () => Math.max(1, Number(localStorage.getItem('2m1v-stale-days') ?? 2) || 2);
+const orderAgeDays = (o) => Math.floor((Date.now() - new Date(o.created_at).getTime()) / 86400000);
+const isStaleOrder = (o) => !['delivered', 'rejected', 'returned'].includes(o.status) && orderAgeDays(o) >= staleDays();
 const lowBadge = (p) => isLowStock(p) ? `<span class="badge warn">${Number(p.stock) <= 0 ? '⚠️ خلصان' : `⚠️ قرب يخلص — باقي ${esc(p.stock)}`}</span>` : '';
 const localDateKey = (v) => { const d = new Date(v); return d.getFullYear() + '-' +
   String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
@@ -1117,6 +1120,13 @@ async function viewAdmin() {
       <div class="stat"><b>${money(profitExpected)}</b><span>ربح متوقع (غير المرفوض/المرتجع)</span></div>
       <div class="stat"><b>${d.products.filter((p) => p.active && p.stock > 0).length}</b><span>منتج متاح</span></div>
     </div>
+    ${`<div class="panel"><h3>⏰ تنبيه أوردرات واقفة — بقالها ${staleDays()} يوم أو أكتر من غير ما تتقفل (${d.orders.filter(isStaleOrder).length})</h3>
+      ${d.orders.filter(isStaleOrder).sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).map((o) =>
+        `<p><b>${esc(o.order_number)}</b> — ${esc(o.product_name || '')} — ${esc(o.customer_name)} <span dir="ltr">${esc(o.customer_phone)}</span>
+         — الحالة: ${esc((STATUS[o.status] || [o.status])[0])} — بقاله <b>${orderAgeDays(o)} يوم</b> (${fmtDate(o.created_at)})</p>`).join('')
+        || '<p>مفيش أوردرات واقفة ✅</p>'}
+      <label>التنبيه بعد (يوم) <input id="staleThr" type="number" min="1" value="${staleDays()}" style="max-width:90px"></label>
+      <button class="btn small ghost" id="staleThrSave" type="button">حفظ</button></div>`}
     ${`<div class="panel"><h3>⚠️ تنبيه مخزون — منتجات قربت تخلص أو خلصت (${low.length})</h3>
       ${low.map((p) => `<p><b>${esc(p.name)}</b> — ${esc(p.shop_name || '')} — باقي <b>${p.stock}</b> بس</p>`).join('')}
       <label>حد التنبيه (أقل من أو يساوي) <input id="lowThr" type="number" min="0" value="${lowStockThreshold()}" style="max-width:90px"></label>
@@ -1352,6 +1362,11 @@ function bindAdminActions() {
   const repDate = $('#repDate');
   if (repDate) repDate.onchange = () => { if (repDate.value) { reportDate = repDate.value; viewAdmin(); } };
   const repCsv = $('#repCsv'); if (repCsv) repCsv.onclick = () => exportDailyCsv(d);
+  const staleSave = $('#staleThrSave');
+  if (staleSave) staleSave.onclick = () => {
+    localStorage.setItem('2m1v-stale-days', String(Math.max(1, Number($('#staleThr').value) || 2)));
+    toast('اتحفظ ✅'); viewAdmin();
+  };
   const lowSave = $('#lowThrSave');
   if (lowSave) lowSave.onclick = () => {
     localStorage.setItem('2m1v-low-stock', String(Math.max(0, Number($('#lowThr').value) || 0)));
