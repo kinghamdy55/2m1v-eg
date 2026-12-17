@@ -66,6 +66,64 @@ const isLowStock = (p) => p.active !== false && Number(p.stock) <= lowStockThres
 const staleDays = () => Math.max(1, Number(localStorage.getItem('2m1v-stale-days') ?? 2) || 2);
 const orderAgeDays = (o) => Math.floor((Date.now() - new Date(o.created_at).getTime()) / 86400000);
 const isStaleOrder = (o) => !['delivered', 'rejected', 'returned'].includes(o.status) && orderAgeDays(o) >= staleDays();
+const monthKey = (v) => { const d = new Date(v); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
+function monthlyProfitHtml(d) {
+  const now = new Date();
+  const cur = monthKey(now), prevD = new Date(now.getFullYear(), now.getMonth() - 1, 1), prev = monthKey(prevD);
+  const stat = (k) => { const rows = d.orders.filter((o) => monthKey(o.created_at) === k);
+    const del = rows.filter((o) => o.status === 'delivered');
+    return { n: rows.length, del: del.length,
+      profit: del.reduce((x, o) => x + o.unit_profit * o.quantity, 0),
+      expected: rows.filter((o) => !['rejected', 'returned'].includes(o.status)).reduce((x, o) => x + o.unit_profit * o.quantity, 0),
+      sales: del.reduce((x, o) => x + Number(o.total), 0) }; };
+  const a = stat(cur), b = stat(prev);
+  const diff = (x, y) => y === 0 ? (x > 0 ? 'جديد 📈' : '—') : ((x - y >= 0 ? '▲ +' : '▼ ') + Math.round((x - y) / y * 100) + '%');
+  const row = (label, x, y, fmt) => `<tr><td><b>${label}</b></td><td>${fmt(x)}</td><td>${fmt(y)}</td><td>${diff(x, y)}</td></tr>`;
+  return `<div class="panel"><h3>📊 تقرير الربح الشهري — ${cur} مقابل ${prev}</h3>
+    <div class="table-wrap"><table><thead><tr><th></th><th>الشهر الحالي</th><th>الشهر اللي فات</th><th>الفرق</th></tr></thead><tbody>
+    ${row('ربح محقق (اتسلم)', a.profit, b.profit, money)}
+    ${row('ربح متوقع', a.expected, b.expected, money)}
+    ${row('مبيعات متسلمة', a.sales, b.sales, money)}
+    ${row('أوردرات', a.n, b.n, (v) => v)}
+    ${row('اتسلم', a.del, b.del, (v) => v)}
+    </tbody></table></div></div>`;
+}
+function hotLowStockHtml(d) {
+  const sold = {};
+  d.orders.filter((o) => o.status === 'delivered').forEach((o) => { sold[o.product_id] = (sold[o.product_id] || 0) + o.quantity; });
+  const hot = d.products.filter((p) => p.active !== false && Number(p.stock) <= lowStockThreshold() && (sold[p.id] || 0) >= 2)
+    .sort((x, y) => (sold[y.id] || 0) - (sold[x.id] || 0));
+  return `<div class="panel"><h3>🔥 منتجات بتتباع كويس وقربت تخلص — اطلب منها تاني (${hot.length})</h3>
+    ${hot.map((p) => `<p><b>${esc(p.name)}</b> — ${esc(p.shop_name || '')} — اتباع منه <b>${sold[p.id]}</b> وباقي <b>${p.stock}</b> بس</p>`).join('')
+      || '<p>مفيش منتج بيتباع كويس وقرب يخلص دلوقتي ✅</p>'}</div>`;
+}
+function performanceHtml(d) {
+  const perf = (rows, key) => rows.map((r) => {
+    const mine = d.orders.filter((o) => o[key] === r.id);
+    const del = mine.filter((o) => o.status === 'delivered');
+    const closed = mine.filter((o) => ['delivered', 'rejected', 'returned'].includes(o.status));
+    return { ...r, n: mine.length, del: del.length,
+      rate: closed.length ? Math.round(del.length / closed.length * 100) : 0,
+      profit: del.reduce((x, o) => x + o.unit_profit * o.quantity, 0) };
+  }).sort((a, b) => b.profit - a.profit || b.del - a.del);
+  const table = (title, rows) => `<div class="panel"><h3>${title}</h3>
+    <div class="table-wrap"><table><thead><tr><th>#</th><th>الاسم</th><th>الكود</th><th>أوردرات</th><th>اتسلم</th><th>نسبة التسليم</th><th>ربح محقق</th></tr></thead>
+    <tbody>${rows.map((r, i) => `<tr><td>${i === 0 && r.profit > 0 ? '🏆' : i + 1}</td><td><b>${esc(r.name)}</b></td><td>${esc(r.code)}</td>
+      <td>${r.n}</td><td>${r.del}</td><td>${r.rate}%</td><td>${money(r.profit)}</td></tr>`).join('')
+      || '<tr><td colspan="7" class="empty">مفيش بيانات لسه</td></tr>'}</tbody></table></div></div>`;
+  const shopRows = d.shops.map((sh) => { const mine = d.orders.filter((o) => o.shop_id === sh.id);
+    const bad = mine.filter((o) => ['rejected', 'returned'].includes(o.status)).length;
+    const closed = mine.filter((o) => ['delivered', 'rejected', 'returned'].includes(o.status)).length;
+    return { ...sh, n: mine.length, bad, rate: closed ? Math.round(bad / closed * 100) : 0 }; })
+    .sort((a, b) => b.rate - a.rate);
+  return table('🏆 أداء المسوقات — ترتيب الأفضل', perf(d.marketers, 'marketer_id'))
+    + table('🏆 أداء التيم ليدرز — ترتيب الأفضل', perf(d.teamLeaders, 'team_leader_id'))
+    + `<div class="panel"><h3>⚠️ نسبة الرفض والمرتجع لكل محل</h3>
+      <div class="table-wrap"><table><thead><tr><th>المحل</th><th>الكود</th><th>أوردرات</th><th>مرفوض + مرتجع</th><th>النسبة من المقفولة</th></tr></thead>
+      <tbody>${shopRows.map((r) => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(r.code)}</td><td>${r.n}</td><td>${r.bad}</td>
+        <td>${r.rate >= 30 && r.bad ? `<span class="badge bad">${r.rate}%</span>` : r.rate + '%'}</td></tr>`).join('')
+        || '<tr><td colspan="5" class="empty">مفيش محلات</td></tr>'}</tbody></table></div></div>`;
+}
 const lowBadge = (p) => isLowStock(p) ? `<span class="badge warn">${Number(p.stock) <= 0 ? '⚠️ خلصان' : `⚠️ قرب يخلص — باقي ${esc(p.stock)}`}</span>` : '';
 const localDateKey = (v) => { const d = new Date(v); return d.getFullYear() + '-' +
   String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
@@ -1106,7 +1164,7 @@ async function viewAdmin() {
     .reduce((s, o) => s + o.unit_profit * o.quantity, 0);
 
   const tabs = [['overview', 'نظرة عامة'], ['orders', 'الأوردرات'], ['report', 'تقرير يومي'],
-    ['audit', 'سجل التغييرات'], ['activity', 'النشاط والدخول'], ['products', 'المنتجات'],
+    ['audit', 'سجل التغييرات'], ['activity', 'النشاط والدخول'], ['performance', 'الأداء والترتيب'], ['products', 'المنتجات'],
     ['shops', 'المحلات'], ['teamLeaders', 'التيم ليدرز'], ['marketers', 'البنات المسوقات']];
   const low = d.products.filter(isLowStock);
 
@@ -1120,6 +1178,7 @@ async function viewAdmin() {
       <div class="stat"><b>${money(profitExpected)}</b><span>ربح متوقع (غير المرفوض/المرتجع)</span></div>
       <div class="stat"><b>${d.products.filter((p) => p.active && p.stock > 0).length}</b><span>منتج متاح</span></div>
     </div>
+    ${monthlyProfitHtml(d)}${hotLowStockHtml(d)}
     ${`<div class="panel"><h3>⏰ تنبيه أوردرات واقفة — بقالها ${staleDays()} يوم أو أكتر من غير ما تتقفل (${d.orders.filter(isStaleOrder).length})</h3>
       ${d.orders.filter(isStaleOrder).sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).map((o) =>
         `<p><b>${esc(o.order_number)}</b> — ${esc(o.product_name || '')} — ${esc(o.customer_name)} <span dir="ltr">${esc(o.customer_phone)}</span>
@@ -1143,17 +1202,22 @@ async function viewAdmin() {
           <option value="">كل المحلات</option>
           ${d.shops.map((s) => `<option value="${s.id}" ${ordShopFilter === s.id ? 'selected' : ''}>${esc(s.name)} (${esc(s.code)})</option>`).join('')}
         </select>
+        <input id="ordSearch" type="search" placeholder="ابحث برقم الموبايل أو اسم العميل…" style="max-width:280px">
+        <label>من <input id="ordFrom" type="date" style="max-width:170px"></label>
+        <label>لحد <input id="ordTo" type="date" style="max-width:170px"></label>
         <button class="btn small ghost" id="exportCsv">تصدير كشف CSV للمحل المختار</button>
       </div>
       <div id="ordersWrap">${ordersTable(d.orders.filter((o) => (!ordStatusFilter || o.status === ordStatusFilter) && (!ordShopFilter || o.shop_id === ordShopFilter)), true)}</div></div>`;
   } else if (adminTab === 'report') {
-    body = dailyReportHtml(d);
+    body = monthlyProfitHtml(d) + dailyReportHtml(d);
   } else if (adminTab === 'audit') {
     body = `<div class="panel"><h3>سجل التغييرات — مين غيّر حالة أوردر وامتى</h3>
       <div id="auditWrap"><div class="loading">جاري التحميل…</div></div></div>`;
   } else if (adminTab === 'activity') {
     body = `<div class="panel"><h3>النشاط والدخول — مين دخل الموقع وامتى</h3>
       <div id="activityWrap"><div class="loading">جاري التحميل…</div></div></div>`;
+  } else if (adminTab === 'performance') {
+    body = performanceHtml(d);
   } else if (adminTab === 'products') {
     body = `<div class="panel"><button class="btn small" id="addProduct">+ منتج جديد</button>
       <div class="table-wrap"><table><thead><tr><th>المنتج</th><th>المحل</th><th>القسم</th>
@@ -1265,7 +1329,8 @@ function ordersTable(orders, withStatusSelect) {
       <td>${esc(o.marketer_name || '—')} <span class="muted small">(${esc(o.marketer_code || '')})</span>
           ${o.marketer_is_team_leader ? '<br><span class="badge warn">تيم ليدر مسوقة</span>' : ''}<br>
           <span class="muted small">${esc(o.team_leader_name || '')}</span></td>
-      <td>${esc(o.customer_name)}<br><span dir="ltr">${esc(o.customer_phone)}</span><br>
+      <td>${esc(o.customer_name)}${(() => { const all = (adminData?.orders || []).filter((x) => x.customer_phone === o.customer_phone);
+        return all.length > 1 ? `<br><span class="badge warn">🔁 عميل مكرر — طلب ${all.length} مرات (اتسلم ${all.filter((x) => x.status === 'delivered').length}، مرفوض/مرتجع ${all.filter((x) => ['rejected', 'returned'].includes(x.status)).length})</span>` : ''; })()}<br><span dir="ltr">${esc(o.customer_phone)}</span><br>
           <span class="muted small">${esc(o.governorate)} — ${esc(o.address)}${o.notes ? ' — ' + esc(o.notes) : ''}</span></td>
       <td>${o.quantity} × ${money(o.unit_sale_price)}<br><b>${money(o.total)}</b>${shipLine(o)}<br>
           <span class="muted small">ربح: ${money(o.unit_profit * o.quantity)}</span></td>
@@ -1389,11 +1454,17 @@ function bindAdminActions() {
       let rows = d.orders;
       if (filter.value) rows = rows.filter((o) => o.status === filter.value);
       if (shopSel.value) rows = rows.filter((o) => o.shop_id === shopSel.value);
+      const q = ($('#ordSearch')?.value || '').trim();
+      if (q) rows = rows.filter((o) => (o.customer_phone || '').includes(q) || (o.customer_name || '').includes(q) || (o.order_number || '').includes(q));
+      const from = $('#ordFrom')?.value, to = $('#ordTo')?.value;
+      if (from) rows = rows.filter((o) => localDateKey(o.created_at) >= from);
+      if (to) rows = rows.filter((o) => localDateKey(o.created_at) <= to);
       $('#ordersWrap').innerHTML = ordersTable(rows, true);
       bindAdminActions();
     };
     filter.onchange = () => { ordStatusFilter = filter.value; apply(); };
     shopSel.onchange = () => { ordShopFilter = shopSel.value; apply(); };
+    ['ordSearch', 'ordFrom', 'ordTo'].forEach((id) => { const el = document.getElementById(id); if (el) el.oninput = apply; });
     $('#exportCsv').onclick = () => {
       if (!shopSel.value) { toast('اختار محل الأول عشان تصدّر كشفه'); return; }
       exportShopCsv(shopSel.value);
@@ -1762,7 +1833,8 @@ async function viewShop() {
         <th>كمية / إجمالي</th><th>السعر الأصلي / الربح</th><th>التاريخ</th><th>الحالة</th></tr></thead><tbody>
         ${d.orders.map((o) => `<tr><td><b>${esc(o.order_number)}</b></td>
           <td>${esc(o.product_name)}</td>
-          <td>${esc(o.customer_name)}<br><span dir="ltr">${esc(o.customer_phone)}</span><br>
+          <td>${esc(o.customer_name)}${(() => { const all = (adminData?.orders || []).filter((x) => x.customer_phone === o.customer_phone);
+        return all.length > 1 ? `<br><span class="badge warn">🔁 عميل مكرر — طلب ${all.length} مرات (اتسلم ${all.filter((x) => x.status === 'delivered').length}، مرفوض/مرتجع ${all.filter((x) => ['rejected', 'returned'].includes(x.status)).length})</span>` : ''; })()}<br><span dir="ltr">${esc(o.customer_phone)}</span><br>
               <span class="muted small">${esc(o.governorate)} — ${esc(o.address)}${o.notes ? ' — ' + esc(o.notes) : ''}</span></td>
           <td>${o.quantity} × ${money(o.unit_sale_price)}<br><b>${money(o.total)}</b>${shipLine(o)}</td>
           <td>${money(o.unit_wholesale_price)}<br><span class="muted small">ربح: ${money(o.unit_profit * o.quantity)}</span></td>
